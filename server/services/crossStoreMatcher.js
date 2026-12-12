@@ -1,0 +1,837 @@
+import * as cheerio from 'cheerio';
+import {
+  buildAffiliateUrl,
+  buildNormalizedName,
+  canonicalizeUrl,
+  classifyCategory,
+  detectStore,
+  parsePrice,
+} from './urlScraper.js';
+
+export const MATCH_THRESHOLD = 0.62;
+
+const SEARCH_TIMEOUT_MS = 6_000;
+
+const DESKTOP_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-IN,en;q=0.9',
+};
+
+const ACCESSORY_PATTERNS = [
+  { label: 'back cover', re: /\bback\s+covers?\b/i },
+  { label: 'screen guard', re: /\bscreen\s+guards?\b/i },
+  { label: 'case', re: /\bcases?\b/i },
+  { label: 'cover', re: /\bcovers?\b/i },
+  { label: 'tempered', re: /\btempered\b/i },
+  { label: 'protector', re: /\bprotectors?\b/i },
+  { label: 'charger', re: /\bchargers?\b/i },
+  { label: 'cable', re: /\bcables?\b/i },
+  { label: 'adapter', re: /\badapters?\b/i },
+  { label: 'pouch', re: /\bpouch(?:es)?\b/i },
+  { label: 'skin', re: /\bskins?\b/i },
+  { label: 'strap', re: /\bstraps?\b/i },
+  { label: 'band', re: /\bbands?\b/i },
+  { label: 'stand', re: /\bstands?\b/i },
+  { label: 'sleeve', re: /\bsleeves?\b/i },
+  { label: 'replacement', re: /\breplacement\b/i },
+  { label: 'refurbished', re: /\brefurbished\b/i },
+  { label: 'renewed', re: /\brenewed\b/i },
+];
+
+const TIER_TOKENS = new Set([
+  'pro',
+  'max',
+  'plus',
+  'ultra',
+  'mini',
+  'lite',
+  'fe',
+  'se',
+  'air',
+  'fold',
+  'flip',
+]);
+
+const STOPWORDS_AND_NOISE = new Set([
+  'with',
+  'for',
+  'and',
+  'the',
+  'in',
+  'on',
+  'of',
+  'by',
+  'to',
+  'new',
+  'latest',
+  'edition',
+  'offer',
+  'offers',
+  'bank',
+  'emi',
+  'free',
+  'delivery',
+  'limited',
+  'deal',
+  'smartphone',
+  'mobile',
+  'phone',
+  'laptop',
+  'wireless',
+  'bluetooth',
+  '5g',
+  '4g',
+  'black',
+  'white',
+  'blue',
+  'silver',
+  'gold',
+  'green',
+  'red',
+  'pink',
+  'purple',
+  'yellow',
+  'orange',
+  'grey',
+  'gray',
+  'titanium',
+  'midnight',
+  'starlight',
+  'onyx',
+  'graphite',
+  'obsidian',
+  'porcelain',
+  'cream',
+  'matte',
+  'space',
+  'natural',
+  'desert',
+]);
+
+function cleanText(val) {
+  return String(val || '').replace(/\s+/g, ' ').trim();
+}
+
+function extractPriceValue(item) {
+  if (!item || typeof item !== 'object') return null;
+  const raw = item.price ?? item.currentBestPrice ?? item.listing?.price;
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function normalizeForTokens(text) {
+  return cleanText(text)
+    .toLowerCase()
+    // Join capacity numbers and units: "128 GB" -> "128gb"
+    .replace(/\b(\d+(?:\.\d+)?)\s*(gb|tb)\b/gi, '$1$2')
+    // Join short alpha prefix + 3+ digit model codes: "WH 1000XM5" -> "wh1000xm5"
+    .replace(/\b([a-z]{1,2})\s+(\d{3,}[a-z0-9]*)\b/gi, '$1$2')
+    // Join hyphenated model codes like "WH-1000XM5" -> "wh1000xm5"
+    .replace(/([a-z]+)-(\d+[a-z0-9]*)/gi, '$1$2')
+    .replace(/([a-z0-9]+)-([a-z0-9]+)/gi, '$1$2')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenizeProduct(title, brand = '') {
+  const combined = `${brand ? `${brand} ` : ''}${title || ''}`;
+  const normalized = normalizeForTokens(combined);
+  const rawTokens = normalized.split(' ').filter(Boolean);
+
+  const uniqueCore = new Set();
+  const modelTokens = new Set();
+  const ramCapacities = new Set();
+  const storageCapacities = new Set();
+  const tiers = new Set();
+
+  for (const token of rawTokens) {
+    const capMatch = token.match(/^(\d+(?:\.\d+)?)(gb|tb)$/);
+    if (capMatch) {
+      const amount = Number(capMatch[1]);
+      const unit = capMatch[2];
+      if (unit === 'tb' || amount >= 64) {
+        storageCapacities.add(token);
+      } else {
+        ramCapacities.add(token);
+      }
+      modelTokens.add(token);
+      uniqueCore.add(token);
+      continue;
+    }
+
+    if (TIER_TOKENS.has(token)) {
+      tiers.add(token);
+      modelTokens.add(token);
+      uniqueCore.add(token);
+      continue;
+    }
+
+    if (STOPWORDS_AND_NOISE.has(token)) {
+      continue;
+    }
+
+    uniqueCore.add(token);
+    if (/\d/.test(token) && !/^(202[0-9]|100)$/.test(token)) {
+      modelTokens.add(token);
+    }
+  }
+
+  return {
+    core: uniqueCore,
+    model: modelTokens,
+    ram: ramCapacities,
+    storage: storageCapacities,
+    tiers,
+  };
+}
+
+function setsEqual(a, b) {
+  if (a.size !== b.size) return false;
+  for (const val of a) {
+    if (!b.has(val)) return false;
+  }
+  return true;
+}
+
+function diceSimilarity(setA, setB) {
+  if (setA.size === 0 && setB.size === 0) return 1;
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let overlap = 0;
+  for (const item of setA) {
+    if (setB.has(item)) overlap += 1;
+  }
+  return (2 * overlap) / (setA.size + setB.size);
+}
+
+function hasModelNumberConflict(srcModel, candModel) {
+  const srcDigits = Array.from(srcModel).filter((t) => !/^\d+(?:\.\d+)?(?:gb|tb)$/.test(t));
+  const candDigits = Array.from(candModel).filter((t) => !/^\d+(?:\.\d+)?(?:gb|tb)$/.test(t));
+  if (srcDigits.length === 0 || candDigits.length === 0) return false;
+  // Every source alphanumeric model identifier should appear in candidate (and vice versa if pure digits)
+  const srcHasMatch = srcDigits.some((t) => candModel.has(t));
+  return !srcHasMatch;
+}
+
+/**
+ * Compute similarity score between a tracked source product and a candidate listing/product.
+ */
+export function computeMatchScore(source, candidate) {
+  const reasons = [];
+  const srcTitle = cleanText(source?.title || source?.normalizedName || '');
+  const candTitle = cleanText(candidate?.title || candidate?.normalizedName || '');
+
+  if (!srcTitle || !candTitle) {
+    return { score: 0, matched: false, reasons: ['Missing title for comparison'] };
+  }
+
+  // 1. Accessory & Noise Guard
+  for (const { label, re } of ACCESSORY_PATTERNS) {
+    if (re.test(candTitle) && !re.test(srcTitle)) {
+      return {
+        score: 0,
+        matched: false,
+        reasons: [`Rejected by accessory/noise guard ("${label}" in candidate)`],
+      };
+    }
+  }
+
+  // 2. Price Sanity Guard
+  const srcPrice = extractPriceValue(source);
+  const candPrice = extractPriceValue(candidate);
+  if (srcPrice !== null && candPrice !== null) {
+    if (candPrice < 0.45 * srcPrice || candPrice > 1.85 * srcPrice) {
+      return {
+        score: 0,
+        matched: false,
+        reasons: [
+          `Rejected by price sanity guard (candidate ₹${candPrice} vs source ₹${srcPrice})`,
+        ],
+      };
+    }
+  }
+
+  const srcTokens = tokenizeProduct(srcTitle, source?.brand);
+  const candTokens = tokenizeProduct(candTitle, candidate?.brand);
+
+  // 3. Variant Conflict Guard (Storage, RAM, Tier, Brand, Model Number)
+  if (srcTokens.storage.size > 0 && candTokens.storage.size > 0) {
+    if (!setsEqual(srcTokens.storage, candTokens.storage)) {
+      return {
+        score: 0,
+        matched: false,
+        reasons: [
+          `Conflicting storage variant (${[...srcTokens.storage].join('/')} vs ${[...candTokens.storage].join('/')})`,
+        ],
+      };
+    }
+  }
+
+  if (srcTokens.ram.size > 0 && candTokens.ram.size > 0) {
+    if (!setsEqual(srcTokens.ram, candTokens.ram)) {
+      return {
+        score: 0,
+        matched: false,
+        reasons: [
+          `Conflicting RAM variant (${[...srcTokens.ram].join('/')} vs ${[...candTokens.ram].join('/')})`,
+        ],
+      };
+    }
+  }
+
+  if (!setsEqual(srcTokens.tiers, candTokens.tiers)) {
+    return {
+      score: 0,
+      matched: false,
+      reasons: [
+        `Conflicting model tier (${[...srcTokens.tiers].join('/') || 'standard'} vs ${[...candTokens.tiers].join('/') || 'standard'})`,
+      ],
+    };
+  }
+
+  const srcBrand = cleanText(source?.brand).toLowerCase();
+  const candBrand = cleanText(candidate?.brand).toLowerCase();
+  if (srcBrand && candBrand && srcBrand !== candBrand) {
+    return {
+      score: 0,
+      matched: false,
+      reasons: [`Conflicting brand (${source.brand} vs ${candidate.brand})`],
+    };
+  }
+
+  if (hasModelNumberConflict(srcTokens.model, candTokens.model)) {
+    return {
+      score: 0,
+      matched: false,
+      reasons: ['Conflicting model number identifier'],
+    };
+  }
+
+  // 4. Weighted Similarity Score
+  const coreSim = diceSimilarity(srcTokens.core, candTokens.core);
+  const hasModelTokens = srcTokens.model.size > 0 || candTokens.model.size > 0;
+  const modelSim = hasModelTokens ? diceSimilarity(srcTokens.model, candTokens.model) : coreSim;
+
+  let brandScore = 0.5;
+  if (srcBrand && candBrand && srcBrand === candBrand) {
+    brandScore = 1.0;
+  } else if (srcBrand && candTokens.core.has(srcBrand.split(/\s+/)[0])) {
+    brandScore = 1.0;
+  } else if (!srcBrand && !candBrand) {
+    brandScore = 0.75;
+  }
+
+  const score = Math.min(1, modelSim * 0.45 + coreSim * 0.4 + brandScore * 0.15);
+  const rounded = Math.round(score * 1000) / 1000;
+  const matched = rounded >= MATCH_THRESHOLD;
+
+  reasons.push(
+    `core=${coreSim.toFixed(2)}`,
+    `model=${modelSim.toFixed(2)}`,
+    `brand=${brandScore.toFixed(2)}`
+  );
+
+  return { score: rounded, matched, reasons };
+}
+
+// ─── SEARCH QUERY & HTML PARSERS ─────────────────────────────────────────────
+
+export function buildSearchQuery(product) {
+  const brand = cleanText(product?.brand);
+  const rawTitle = cleanText(product?.title || product?.normalizedName || '')
+    .replace(/\(([^)]*)\)/g, ' $1 ')
+    .replace(/\[[^\]]*\]/g, ' ');
+
+  const tokens = rawTitle
+    .replace(/\b(\d+)\s*(gb|tb)\b/gi, '$1$2')
+    .split(/[\s,|/–-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t && !STOPWORDS_AND_NOISE.has(t.toLowerCase()));
+
+  const result = [];
+  if (brand) {
+    for (const part of brand.split(/\s+/)) {
+      if (part && !result.some((w) => w.toLowerCase() === part.toLowerCase())) {
+        result.push(part);
+      }
+    }
+  }
+  for (const t of tokens) {
+    if (result.length >= 7) break;
+    if (!result.some((w) => w.toLowerCase() === t.toLowerCase())) {
+      result.push(t);
+    }
+  }
+  return result.slice(0, 7).join(' ').trim();
+}
+
+function safeCandidateListing({ store, title, href, origin, priceRaw, image }) {
+  const cleanTitle = cleanText(title);
+  const price = parsePrice(priceRaw);
+  if (!cleanTitle || !href || price === null) return null;
+
+  let resolvedUrl;
+  let canonical;
+  try {
+    resolvedUrl = new URL(href, origin).toString();
+    canonical = canonicalizeUrl(resolvedUrl);
+  } catch {
+    return null;
+  }
+
+  return {
+    store,
+    title: cleanTitle,
+    url: canonical,
+    canonicalUrl: canonical,
+    price,
+    image: image && /^https?:\/\//i.test(image) ? image.trim() : '',
+    inStock: true,
+    seller: '',
+    shipping: '',
+    lastCheckedAt: new Date(),
+  };
+}
+
+export function parseAmazonSearchHtml(html) {
+  const $ = cheerio.load(String(html || ''));
+  const results = [];
+
+  $('[data-component-type="s-search-result"]').each((_i, el) => {
+    const asin = $(el).attr('data-asin')?.trim();
+    if (!asin) return;
+    const linkEl = $(el).find('h2 a[href], a.a-link-normal[href*="/dp/"]').first();
+    const title = cleanText($(el).find('h2 a span, h2 span').first().text());
+    const href = linkEl.attr('href') || `/dp/${asin}`;
+    const priceRaw =
+      $(el).find('.a-price:not(.a-text-price) .a-offscreen').first().text() ||
+      $(el).find('.a-price .a-price-whole').first().text();
+    const image = $(el).find('img.s-image').first().attr('src') || '';
+
+    const item = safeCandidateListing({
+      store: 'Amazon',
+      title,
+      href,
+      origin: 'https://www.amazon.in',
+      priceRaw,
+      image,
+    });
+    if (item) results.push(item);
+  });
+
+  return results;
+}
+
+export function parseFlipkartSearchHtml(html) {
+  const $ = cheerio.load(String(html || ''));
+  const results = [];
+  const seen = new Set();
+
+  $('div[data-id], div.tUxRFH, div._1AtVbE, div.slAVV4, div.cPHDOP').each((_i, el) => {
+    const linkEl = $(el).is('a[href*="/p/"]') ? $(el) : $(el).find('a[href*="/p/"]').first();
+    const href = linkEl.attr('href');
+    if (!href) return;
+
+    const title =
+      cleanText($(el).find('div.KzDlHZ, a.wjcEIp, a.s1Q9rs, div._4rR01T').first().text()) ||
+      cleanText(linkEl.attr('title'));
+    const priceRaw = $(el).find('div.Nx9bqj, div._30jeq3').first().text();
+    const image = $(el).find('img.DByuf4, img._396cs4, img').first().attr('src') || '';
+
+    const item = safeCandidateListing({
+      store: 'Flipkart',
+      title,
+      href,
+      origin: 'https://www.flipkart.com',
+      priceRaw,
+      image,
+    });
+    if (item && !seen.has(item.canonicalUrl)) {
+      seen.add(item.canonicalUrl);
+      results.push(item);
+    }
+  });
+
+  return results;
+}
+
+export function parseCromaSearchHtml(html) {
+  const $ = cheerio.load(String(html || ''));
+  const results = [];
+  const seen = new Set();
+
+  $('li.product-item, div.product-item, [data-testid="product-card"]').each((_i, el) => {
+    const linkEl = $(el).find('h3.product-title a, a[href*="/p/"], a[href]').first();
+    const href = linkEl.attr('href');
+    const title = cleanText(
+      $(el).find('h3.product-title, .product-title').first().text() || linkEl.attr('title')
+    );
+    const priceRaw = $(el)
+      .find('.new-price .amount, .amount, .pdp-price, [data-testid="price"]')
+      .first()
+      .text();
+    const image =
+      $(el).find('img').first().attr('src') || $(el).find('img').first().attr('data-src') || '';
+
+    const item = safeCandidateListing({
+      store: 'Croma',
+      title,
+      href,
+      origin: 'https://www.croma.com',
+      priceRaw,
+      image,
+    });
+    if (item && !seen.has(item.canonicalUrl)) {
+      seen.add(item.canonicalUrl);
+      results.push(item);
+    }
+  });
+
+  return results;
+}
+
+export function parseRelianceSearchHtml(html) {
+  const $ = cheerio.load(String(html || ''));
+  const results = [];
+  const seen = new Set();
+
+  $('li.grid, div.sp__product, div.product-card').each((_i, el) => {
+    const linkEl = $(el).find('a[href]').first();
+    const href = linkEl.attr('href');
+    const title = cleanText(
+      $(el).find('.sp__name, .product-title').first().text() || linkEl.attr('title')
+    );
+    const priceRaw = $(el)
+      .find('.sp__price, .offer-price, .TextWeb__Text-sc-1cyx778-0')
+      .first()
+      .text();
+    const image =
+      $(el).find('img').first().attr('src') || $(el).find('img').first().attr('data-src') || '';
+
+    const item = safeCandidateListing({
+      store: 'Reliance Digital',
+      title,
+      href,
+      origin: 'https://www.reliancedigital.in',
+      priceRaw,
+      image,
+    });
+    if (item && !seen.has(item.canonicalUrl)) {
+      seen.add(item.canonicalUrl);
+      results.push(item);
+    }
+  });
+
+  return results;
+}
+
+// ─── LIVE SEARCH FETCHERS ────────────────────────────────────────────────────
+
+async function fetchTextWithTimeout(url, { fetchImpl = globalThis.fetch, timeoutMs = SEARCH_TIMEOUT_MS } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      headers: DESKTOP_HEADERS,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const DEFAULT_ADAPTERS = [
+  {
+    store: 'Amazon',
+    buildUrl: (q) => `https://www.amazon.in/s?k=${encodeURIComponent(q)}`,
+    parse: parseAmazonSearchHtml,
+  },
+  {
+    store: 'Flipkart',
+    buildUrl: (q) => `https://www.flipkart.com/search?q=${encodeURIComponent(q)}`,
+    parse: parseFlipkartSearchHtml,
+  },
+  {
+    store: 'Croma',
+    buildUrl: (q) => `https://www.croma.com/searchB?q=${encodeURIComponent(q)}`,
+    parse: parseCromaSearchHtml,
+  },
+  {
+    store: 'Reliance Digital',
+    buildUrl: (q) => `https://www.reliancedigital.in/search?q=${encodeURIComponent(q)}`,
+    parse: parseRelianceSearchHtml,
+  },
+];
+
+async function searchSerpApiShopping(query, { fetchImpl = globalThis.fetch, timeoutMs = SEARCH_TIMEOUT_MS } = {}) {
+  const apiKey = (process.env.SERPAPI_KEY || '').trim();
+  if (!apiKey || apiKey.startsWith('your_')) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const endpoint = `https://serpapi.com/search.json?engine=google_shopping&q=${encodeURIComponent(query)}&gl=in&hl=en&api_key=${encodeURIComponent(apiKey)}`;
+    const res = await fetchImpl(endpoint, { method: 'GET', signal: controller.signal });
+    if (!res.ok) throw new Error(`SerpAPI HTTP ${res.status}`);
+    const data = await res.json();
+    const items = Array.isArray(data?.shopping_results) ? data.shopping_results : [];
+
+    const out = [];
+    for (const item of items) {
+      const url = item.link || item.product_link;
+      const price = parsePrice(item.extracted_price ?? item.price);
+      const title = cleanText(item.title);
+      if (!url || !title || price === null) continue;
+      let canonical;
+      try {
+        canonical = canonicalizeUrl(url);
+      } catch {
+        continue;
+      }
+      const store = detectStore(canonical) !== 'Online Store'
+        ? detectStore(canonical)
+        : cleanText(item.source) || 'Online Store';
+      out.push({
+        store,
+        title,
+        url: canonical,
+        canonicalUrl: canonical,
+        price,
+        image: item.thumbnail || '',
+        inStock: true,
+        seller: cleanText(item.source),
+        shipping: cleanText(item.delivery),
+        lastCheckedAt: new Date(),
+      });
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const CATEGORY_SEARCH_DEFAULTS = {
+  smartphones: '5g smartphone',
+  laptops: 'laptop',
+  headphones: 'wireless headphones',
+  smartwatches: 'smartwatch',
+  monitors: 'computer monitor',
+  gaming: 'gaming console',
+  cameras: 'mirrorless camera',
+  accessories: 'usb c fast charger ssd',
+};
+
+const KNOWN_BRANDS = [
+  'Apple', 'Samsung', 'OnePlus', 'Google', 'Xiaomi', 'Redmi', 'Realme', 'Motorola',
+  'Nothing', 'iQOO', 'Vivo', 'Oppo', 'Poco', 'Sony', 'Bose', 'Sennheiser', 'JBL',
+  'Marshall', 'boAt', 'Dell', 'HP', 'Lenovo', 'ASUS', 'Acer', 'MSI', 'LG', 'BenQ',
+  'Gigabyte', 'Garmin', 'Amazfit', 'Fitbit', 'Noise', 'Canon', 'Nikon', 'Fujifilm',
+  'GoPro', 'DJI', 'Insta360', 'Nintendo', 'PlayStation', 'Xbox', 'Anker', 'SanDisk',
+  'Logitech', 'Razer', 'Keychron', 'Belkin', 'Crucial',
+];
+
+function inferBrandFromTitle(title) {
+  const lower = String(title || '').toLowerCase();
+  for (const b of KNOWN_BRANDS) {
+    if (new RegExp(`\\b${b.toLowerCase()}\\b`, 'i').test(lower)) return b;
+  }
+  return '';
+}
+
+async function runStoreAdapters(
+  query,
+  selectedAdapters,
+  { fetchImpl = globalThis.fetch, timeoutMs = SEARCH_TIMEOUT_MS } = {}
+) {
+  const searchedStores = selectedAdapters.map((a) => a.store);
+  const warnings = [];
+  const candidates = [];
+
+  const adapterPromises = selectedAdapters.map(async (adapter) => {
+    if (typeof adapter.search === 'function') {
+      return adapter.search(query, { fetchImpl, timeoutMs });
+    }
+    const html = await fetchTextWithTimeout(adapter.buildUrl(query), { fetchImpl, timeoutMs });
+    return adapter.parse(html);
+  });
+
+  const serpEnabled =
+    Boolean((process.env.SERPAPI_KEY || '').trim()) &&
+    !(process.env.SERPAPI_KEY || '').trim().startsWith('your_');
+
+  const tasks = serpEnabled
+    ? [...adapterPromises, searchSerpApiShopping(query, { fetchImpl, timeoutMs })]
+    : adapterPromises;
+
+  if (serpEnabled) searchedStores.push('Google Shopping');
+
+  const settled = await Promise.allSettled(tasks);
+  settled.forEach((outcome, idx) => {
+    const label = idx < selectedAdapters.length ? selectedAdapters[idx].store : 'Google Shopping';
+    if (outcome.status === 'fulfilled' && Array.isArray(outcome.value)) {
+      candidates.push(...outcome.value);
+    } else if (outcome.status === 'rejected') {
+      warnings.push({
+        store: label,
+        reason: outcome.reason?.message || 'Store search failed',
+      });
+    }
+  });
+
+  return { candidates, searchedStores, warnings };
+}
+
+export async function findCrossStoreMatches(product, options = {}) {
+  const {
+    includeExistingStores = false,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = SEARCH_TIMEOUT_MS,
+    adapters = DEFAULT_ADAPTERS,
+  } = options;
+
+  const query = buildSearchQuery(product);
+  if (!query) {
+    return { matches: [], searchedStores: [], warnings: [{ store: 'All', reason: 'Empty search query' }] };
+  }
+
+  const existingStores = new Set(
+    (Array.isArray(product?.listings) ? product.listings : [])
+      .map((l) => String(l.store || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  const selectedAdapters = includeExistingStores
+    ? adapters
+    : adapters.filter((a) => !existingStores.has(a.store.toLowerCase()));
+
+  const { candidates, searchedStores, warnings } = await runStoreAdapters(
+    query,
+    selectedAdapters,
+    { fetchImpl, timeoutMs }
+  );
+
+  // Keep highest-scoring matched candidate per store
+  const bestByStore = new Map();
+  for (const cand of candidates) {
+    const storeKey = String(cand.store || '').toLowerCase();
+    if (!includeExistingStores && existingStores.has(storeKey)) continue;
+
+    const evaluation = computeMatchScore(product, cand);
+    if (!evaluation.matched) continue;
+
+    const existingBest = bestByStore.get(storeKey);
+    if (!existingBest || evaluation.score > existingBest.matchScore) {
+      let canonical;
+      try {
+        canonical = canonicalizeUrl(cand.canonicalUrl || cand.url);
+      } catch {
+        continue;
+      }
+      bestByStore.set(storeKey, {
+        store: cand.store,
+        url: canonical,
+        canonicalUrl: canonical,
+        affiliateUrl: buildAffiliateUrl(canonical, cand.store),
+        price: cand.price,
+        currency: cand.currency || 'INR',
+        inStock: cand.inStock !== false,
+        seller: cand.seller || '',
+        shipping: cand.shipping || '',
+        lastCheckedAt: cand.lastCheckedAt || new Date(),
+        matchScore: evaluation.score,
+      });
+    }
+  }
+
+  const matches = Array.from(bestByStore.values()).map(({ matchScore: _score, ...listing }) => listing);
+
+  return {
+    matches,
+    searchedStores,
+    warnings,
+  };
+}
+
+export async function discoverLiveProducts(
+  rawQuery = '',
+  {
+    category = '',
+    fetchImpl = globalThis.fetch,
+    timeoutMs = SEARCH_TIMEOUT_MS,
+    adapters = DEFAULT_ADAPTERS,
+    limit = 16,
+  } = {}
+) {
+  const catLower = cleanText(category).toLowerCase();
+  const effectiveQuery =
+    cleanText(rawQuery) || CATEGORY_SEARCH_DEFAULTS[catLower] || (catLower && catLower !== 'all' ? catLower : 'popular electronics');
+
+  const { candidates, searchedStores, warnings } = await runStoreAdapters(
+    effectiveQuery,
+    adapters,
+    { fetchImpl, timeoutMs }
+  );
+
+  const safeLimit = Math.max(1, Math.min(40, Number(limit) || 16));
+  const discovered = [];
+  const seenUrls = new Set();
+
+  for (const cand of candidates) {
+    if (discovered.length >= safeLimit) break;
+    if (!cand?.title || !(cand.price > 0) || !cand.canonicalUrl) continue;
+    if (seenUrls.has(cand.canonicalUrl)) continue;
+    seenUrls.add(cand.canonicalUrl);
+
+    const brand = inferBrandFromTitle(cand.title);
+    const detectedCat = classifyCategory(cand.title, cand.canonicalUrl, effectiveQuery);
+
+    // Filter out mismatched accessories when discovering for a specific non-accessory category
+    if (
+      catLower &&
+      catLower !== 'all' &&
+      catLower !== 'accessories' &&
+      catLower !== 'general' &&
+      detectedCat.toLowerCase() === 'accessories'
+    ) {
+      continue;
+    }
+
+    const finalCategory =
+      detectedCat === 'General' && catLower && catLower !== 'all'
+        ? category.charAt(0).toUpperCase() + category.slice(1)
+        : detectedCat;
+
+    discovered.push({
+      title: cand.title,
+      normalizedName: buildNormalizedName(cand.title, brand),
+      brand,
+      category: finalCategory,
+      image: cand.image || '',
+      images: cand.image ? [cand.image] : [],
+      listing: {
+        store: cand.store,
+        url: cand.canonicalUrl,
+        canonicalUrl: cand.canonicalUrl,
+        price: cand.price,
+        currency: cand.currency || 'INR',
+        inStock: cand.inStock !== false,
+        seller: cand.seller || '',
+        shipping: cand.shipping || '',
+        lastCheckedAt: cand.lastCheckedAt || new Date(),
+      },
+    });
+  }
+
+  return {
+    items: discovered,
+    searchedStores,
+    warnings,
+  };
+}

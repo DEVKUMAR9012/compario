@@ -1,15 +1,37 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
-import { User } from '../models/User.js';
-import { OTP } from '../models/OTP.js';
-import { sendOTPEmail } from '../services/mailer.js';
+import { isEmailConfigured, sendOTPEmail } from '../services/mailer.js';
+import {
+  createUser,
+  deleteOTP,
+  findOTP,
+  findUserByEmail,
+  findUserByGoogleId,
+  findUserById,
+  incrementOTPAttempts,
+  serializeUser,
+  updateUser,
+  upsertOTP,
+} from '../store.js';
 
 const router = express.Router();
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MIN_PASSWORD_LENGTH = 6;
+const MAX_PASSWORD_LENGTH = 128;
+
 // Rate limiters
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { error: 'Too many authentication attempts. Please try again later.' },
+});
+
 const sendOtpLimiter = rateLimit({
-  windowMs: 10 * 60 * 1000, // 10 minutes
+  windowMs: 10 * 60 * 1000,
   max: 5,
   message: { error: 'Too many OTP requests. Please wait 10 minutes.' },
 });
@@ -20,40 +42,377 @@ const verifyOtpLimiter = rateLimit({
   message: { error: 'Too many verification attempts. Please wait.' },
 });
 
-/** Generate a cryptographically safe 6-digit OTP */
-function generateOTP() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+function normalizeEmail(email) {
+  return String(email || '').trim().toLowerCase();
 }
 
-/** Sign a JWT token */
+function getJwtSecret() {
+  return process.env.JWT_SECRET || 'compario_secret_key';
+}
+
+function getGoogleClientId() {
+  const id = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  return id && !id.startsWith('your_') ? id : '';
+}
+
+function generateOTP() {
+  return crypto.randomInt(100000, 1000000).toString();
+}
+
 function signToken(userId) {
-  return jwt.sign({ id: userId }, process.env.JWT_SECRET || 'compario_secret_key', {
-    expiresIn: '7d',
+  return jwt.sign({ id: String(userId) }, getJwtSecret(), { expiresIn: '7d' });
+}
+
+function cookieOptions() {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+}
+
+function issueAuthResponse(res, user, statusCode = 200) {
+  const token = signToken(user._id || user.id);
+  res.cookie('compario_token', token, cookieOptions());
+  return res.status(statusCode).json({
+    success: true,
+    user: serializeUser(user),
+    token,
   });
 }
+
+function handleRouteError(res, tag, err, fallbackMessage) {
+  if (err && typeof err.statusCode === 'number') {
+    return res.status(err.statusCode).json({ error: err.message });
+  }
+  console.error(`[${tag}]`, err);
+  return res.status(500).json({ error: fallbackMessage });
+}
+
+async function consumeAndVerifyOTP(email, otp) {
+  const record = await findOTP(email);
+  if (!record) {
+    return { ok: false, status: 400, error: 'OTP expired or not found. Please request a new one.' };
+  }
+
+  if (record.attempts >= 5) {
+    await deleteOTP(email);
+    return { ok: false, status: 429, error: 'Too many failed attempts. Please request a new OTP.' };
+  }
+
+  if (new Date(record.expiresAt) < new Date()) {
+    await deleteOTP(email);
+    return { ok: false, status: 400, error: 'OTP has expired. Please request a new one.' };
+  }
+
+  if (record.otp !== String(otp).trim()) {
+    await incrementOTPAttempts(email);
+    const remaining = Math.max(0, 4 - record.attempts);
+    return {
+      ok: false,
+      status: 400,
+      error: `Incorrect OTP. ${remaining} attempt(s) remaining.`,
+    };
+  }
+
+  await deleteOTP(email);
+  return { ok: true };
+}
+
+async function verifyGoogleCredentials({ accessToken, credential }) {
+  const googleClientId = getGoogleClientId();
+  if (!googleClientId) {
+    const err = new Error(
+      'Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID to server/.env and restart the auth server.'
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+
+  if (credential) {
+    const tokenRes = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+    );
+    if (!tokenRes.ok) {
+      const err = new Error('Invalid or expired Google ID token.');
+      err.statusCode = 401;
+      throw err;
+    }
+    const data = await tokenRes.json();
+    const emailVerified = data.email_verified === true || data.email_verified === 'true';
+    if (data.aud !== googleClientId || !emailVerified || !data.email) {
+      const err = new Error('Google account verification failed.');
+      err.statusCode = 401;
+      throw err;
+    }
+    return {
+      googleId: data.sub,
+      email: normalizeEmail(data.email),
+      name: data.name || '',
+      avatar: data.picture || '',
+    };
+  }
+
+  if (accessToken) {
+    const tokenRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!tokenRes.ok) {
+      const err = new Error('Invalid or expired Google access token.');
+      err.statusCode = 401;
+      throw err;
+    }
+    const tokenInfo = await tokenRes.json();
+    if (tokenInfo.aud !== googleClientId && tokenInfo.azp !== googleClientId) {
+      const err = new Error('Google token was not issued for this application.');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!userRes.ok) {
+      const err = new Error('Failed to fetch Google user profile.');
+      err.statusCode = 401;
+      throw err;
+    }
+    const profile = await userRes.json();
+    const emailVerified =
+      profile.email_verified === true ||
+      profile.email_verified === 'true' ||
+      tokenInfo.email_verified === true ||
+      tokenInfo.email_verified === 'true';
+
+    if (!profile.email || !emailVerified) {
+      const err = new Error('Your Google account email must be verified.');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    return {
+      googleId: profile.sub || tokenInfo.sub,
+      email: normalizeEmail(profile.email),
+      name: profile.name || '',
+      avatar: profile.picture || '',
+    };
+  }
+
+  const err = new Error('Google access token or credential is required.');
+  err.statusCode = 400;
+  throw err;
+}
+
+// ─── GET /api/auth/config ────────────────────────────────────────────────────
+router.get('/config', (_req, res) => {
+  return res.json({
+    googleClientId: getGoogleClientId(),
+    emailConfigured: isEmailConfigured(),
+  });
+});
+
+// ─── POST /api/auth/register ─────────────────────────────────────────────────
+router.post('/register', authLimiter, async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    const name = String(req.body?.name || '').trim();
+    const password = String(req.body?.password || '');
+
+    if (!EMAIL_RE.test(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+      });
+    }
+
+    const existingUser = await findUserByEmail(email, { includePassword: true });
+    if (existingUser) {
+      return res.status(409).json({
+        error: existingUser.passwordHash
+          ? 'An account with this email already exists. Please sign in.'
+          : 'An account with this email already exists via Google or OTP. Sign in with Google or use Forgot password.',
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    const user = await createUser({
+      email,
+      name: name || email.split('@')[0],
+      passwordHash,
+      authProvider: 'local',
+      isVerified: true,
+    });
+
+    return issueAuthResponse(res, user, 201);
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
+    return handleRouteError(res, 'register', err, 'Registration failed. Please try again.');
+  }
+});
+
+// ─── POST /api/auth/login ────────────────────────────────────────────────────
+router.post('/login', authLimiter, async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    const password = String(req.body?.password || '');
+
+    if (!EMAIL_RE.test(email) || !password) {
+      return res.status(400).json({ error: 'Valid email and password are required.' });
+    }
+
+    const user = await findUserByEmail(email, { includePassword: true });
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    if (!user.passwordHash) {
+      return res.status(401).json({
+        error: 'This account has no password set yet. Use Continue with Google or Forgot password to set one.',
+      });
+    }
+
+    const matches = await bcrypt.compare(password, user.passwordHash);
+    if (!matches) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    return issueAuthResponse(res, user);
+  } catch (err) {
+    return handleRouteError(res, 'login', err, 'Sign in failed. Please try again.');
+  }
+});
+
+// ─── POST /api/auth/google ───────────────────────────────────────────────────
+router.post('/google', authLimiter, async (req, res) => {
+  try {
+    const { accessToken, credential } = req.body || {};
+    const profile = await verifyGoogleCredentials({ accessToken, credential });
+
+    let user =
+      (await findUserByGoogleId(profile.googleId)) ||
+      (await findUserByEmail(profile.email));
+
+    if (!user) {
+      user = await createUser({
+        email: profile.email,
+        name: profile.name || profile.email.split('@')[0],
+        googleId: profile.googleId,
+        avatar: profile.avatar,
+        authProvider: 'google',
+        isVerified: true,
+      });
+    } else {
+      const updates = {};
+      if (!user.googleId && profile.googleId) updates.googleId = profile.googleId;
+      if (!user.avatar && profile.avatar) updates.avatar = profile.avatar;
+      if (!user.name && profile.name) updates.name = profile.name;
+      if (!user.isVerified) updates.isVerified = true;
+      if (Object.keys(updates).length > 0) {
+        user = await updateUser(user._id || user.id, updates);
+      }
+    }
+
+    return issueAuthResponse(res, user);
+  } catch (err) {
+    return handleRouteError(res, 'google-auth', err, 'Google sign-in failed. Please try again.');
+  }
+});
+
+// ─── POST /api/auth/forgot-password ──────────────────────────────────────────
+router.post('/forgot-password', sendOtpLimiter, async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    if (!EMAIL_RE.test(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    if (!isEmailConfigured()) {
+      return res.status(503).json({
+        error: 'Email delivery is not configured yet. Set EMAIL_USER and EMAIL_PASS in server/.env.',
+      });
+    }
+
+    const user = await findUserByEmail(email);
+    if (user) {
+      const otp = generateOTP();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+      await upsertOTP(email, { otp, expiresAt, attempts: 0 });
+      await sendOTPEmail(email, otp, user.name || '');
+    }
+
+    return res.json({
+      success: true,
+      message: 'If an account exists for that email, a 6-digit verification code has been sent.',
+    });
+  } catch (err) {
+    return handleRouteError(res, 'forgot-password', err, 'Failed to send reset code. Please try again.');
+  }
+});
+
+// ─── POST /api/auth/reset-password ───────────────────────────────────────────
+router.post('/reset-password', authLimiter, async (req, res) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    const otp = req.body?.otp;
+    const newPassword = String(req.body?.newPassword || '');
+
+    if (!EMAIL_RE.test(email) || !otp) {
+      return res.status(400).json({ error: 'Email and 6-digit code are required.' });
+    }
+    if (newPassword.length < MIN_PASSWORD_LENGTH || newPassword.length > MAX_PASSWORD_LENGTH) {
+      return res.status(400).json({
+        error: `New password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
+      });
+    }
+
+    const check = await consumeAndVerifyOTP(email, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ error: check.error });
+    }
+
+    const user = await findUserByEmail(email);
+    if (!user) {
+      return res.status(404).json({ error: 'Account not found. Please create a new account.' });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 12);
+    const updatedUser = await updateUser(user._id || user.id, {
+      passwordHash,
+      isVerified: true,
+    });
+
+    return issueAuthResponse(res, updatedUser);
+  } catch (err) {
+    return handleRouteError(res, 'reset-password', err, 'Password reset failed. Please try again.');
+  }
+});
 
 // ─── POST /api/auth/send-otp ─────────────────────────────────────────────────
 router.post('/send-otp', sendOtpLimiter, async (req, res) => {
   try {
-    const { email, name } = req.body;
+    const email = normalizeEmail(req.body?.email);
+    const name = String(req.body?.name || '').trim();
 
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!EMAIL_RE.test(email)) {
       return res.status(400).json({ error: 'Valid email is required.' });
     }
 
+    if (!isEmailConfigured()) {
+      return res.status(503).json({
+        error: 'Email delivery is not configured yet. Set EMAIL_USER and EMAIL_PASS in server/.env.',
+      });
+    }
+
     const otp = generateOTP();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    // Upsert OTP (replace existing for this email)
-    await OTP.findOneAndUpdate(
-      { email },
-      { otp, expiresAt, attempts: 0 },
-      { upsert: true, new: true }
-    );
-
-    // Find or prepare user (don't create yet — wait for OTP verification)
-    const existingUser = await User.findOne({ email });
-
+    await upsertOTP(email, { otp, expiresAt, attempts: 0 });
+    const existingUser = await findUserByEmail(email);
     await sendOTPEmail(email, otp, name || existingUser?.name || '');
 
     return res.json({
@@ -62,115 +421,63 @@ router.post('/send-otp', sendOtpLimiter, async (req, res) => {
       isNewUser: !existingUser,
     });
   } catch (err) {
-    console.error('[send-otp]', err);
-    return res.status(500).json({ error: 'Failed to send OTP. Please try again.' });
+    return handleRouteError(res, 'send-otp', err, 'Failed to send OTP. Please try again.');
   }
 });
 
 // ─── POST /api/auth/verify-otp ───────────────────────────────────────────────
 router.post('/verify-otp', verifyOtpLimiter, async (req, res) => {
   try {
-    const { email, otp, name } = req.body;
+    const email = normalizeEmail(req.body?.email);
+    const otp = req.body?.otp;
+    const name = String(req.body?.name || '').trim();
 
-    if (!email || !otp) {
+    if (!EMAIL_RE.test(email) || !otp) {
       return res.status(400).json({ error: 'Email and OTP are required.' });
     }
 
-    const record = await OTP.findOne({ email });
-
-    if (!record) {
-      return res.status(400).json({ error: 'OTP expired or not found. Please request a new one.' });
+    const check = await consumeAndVerifyOTP(email, otp);
+    if (!check.ok) {
+      return res.status(check.status).json({ error: check.error });
     }
 
-    // Brute force protection
-    if (record.attempts >= 5) {
-      await OTP.deleteOne({ email });
-      return res.status(429).json({ error: 'Too many failed attempts. Please request a new OTP.' });
-    }
-
-    if (record.otp !== otp.toString()) {
-      await OTP.findOneAndUpdate({ email }, { $inc: { attempts: 1 } });
-      const remaining = 4 - record.attempts;
-      return res.status(400).json({
-        error: `Incorrect OTP. ${remaining} attempt(s) remaining.`,
-      });
-    }
-
-    if (record.expiresAt < new Date()) {
-      await OTP.deleteOne({ email });
-      return res.status(400).json({ error: 'OTP has expired. Please request a new one.' });
-    }
-
-    // OTP is correct — delete it
-    await OTP.deleteOne({ email });
-
-    // Find or create user
-    let user = await User.findOne({ email });
+    let user = await findUserByEmail(email);
     if (!user) {
-      user = await User.create({
+      user = await createUser({
         email,
-        name: name || '',
+        name: name || email.split('@')[0],
+        authProvider: 'otp',
         isVerified: true,
       });
     } else {
-      user.isVerified = true;
-      if (name && !user.name) user.name = name;
-      await user.save();
+      const updates = { isVerified: true };
+      if (name && !user.name) updates.name = name;
+      user = await updateUser(user._id || user.id, updates);
     }
 
-    // Issue JWT
-    const token = signToken(user._id);
-
-    // Set HTTP-only cookie
-    res.cookie('compario_token', token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
-
-    return res.json({
-      success: true,
-      user: {
-        id: user._id,
-        email: user.email,
-        name: user.name,
-        isVerified: user.isVerified,
-        wishlist: user.wishlist,
-        priceAlerts: user.priceAlerts,
-      },
-      token,
-    });
+    return issueAuthResponse(res, user);
   } catch (err) {
-    console.error('[verify-otp]', err);
-    return res.status(500).json({ error: 'Verification failed. Please try again.' });
+    return handleRouteError(res, 'verify-otp', err, 'Verification failed. Please try again.');
   }
 });
 
 // ─── GET /api/auth/me ────────────────────────────────────────────────────────
 router.get('/me', async (req, res) => {
   try {
+    const authHeader = req.headers.authorization;
+    const bearer = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const token =
       req.cookies?.compario_token ||
-      req.headers.authorization?.replace('Bearer ', '');
+      (bearer && bearer !== 'null' && bearer !== 'undefined' ? bearer : '');
 
     if (!token) return res.status(401).json({ error: 'Not authenticated.' });
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'compario_secret_key');
-    const user = await User.findById(decoded.id).select('-__v');
+    const decoded = jwt.verify(token, getJwtSecret());
+    const user = await findUserById(decoded.id);
 
     if (!user) return res.status(404).json({ error: 'User not found.' });
 
-    return res.json({
-      user: {
-        id: user._id,
-        email: user.email,
-        name: user.name,
-        isVerified: user.isVerified,
-        wishlist: user.wishlist,
-        priceAlerts: user.priceAlerts,
-      },
-    });
+    return res.json({ user: serializeUser(user) });
   } catch {
     return res.status(401).json({ error: 'Invalid or expired token.' });
   }
@@ -178,7 +485,11 @@ router.get('/me', async (req, res) => {
 
 // ─── POST /api/auth/logout ───────────────────────────────────────────────────
 router.post('/logout', (_req, res) => {
-  res.clearCookie('compario_token');
+  res.clearCookie('compario_token', {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax',
+  });
   return res.json({ success: true, message: 'Logged out successfully.' });
 });
 

@@ -1,0 +1,418 @@
+import express from 'express';
+import { optionalAuth } from '../middleware/auth.js';
+import * as defaultProductStore from '../productStore.js';
+import { discoverLiveProducts, findCrossStoreMatches } from '../services/crossStoreMatcher.js';
+import { checkAlertsForProduct } from '../services/priceMonitor.js';
+import {
+  buildAffiliateUrl,
+  canonicalizeUrl,
+  parseProductHtml,
+  resolveRedirectsSafely,
+  ScrapeError,
+  scrapeProductFromUrl,
+  validateProductUrl,
+} from '../services/urlScraper.js';
+
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const SHORTENER_HOSTS = new Set(['amzn.in', 'amzn.to', 'dl.flipkart.com', 'fkrt.it']);
+
+function withAffiliateUrls(product) {
+  if (!product) return null;
+  return {
+    ...product,
+    listings: Array.isArray(product.listings)
+      ? product.listings.map((listing) => ({
+          ...listing,
+          affiliateUrl: buildAffiliateUrl(listing.url || listing.canonicalUrl, listing.store),
+        }))
+      : [],
+  };
+}
+
+function isFreshCache(product, canonicalUrl) {
+  if (!product || !Array.isArray(product.listings)) return false;
+  const matchingListing =
+    product.listings.find((l) => l.canonicalUrl === canonicalUrl || l.url === canonicalUrl) ||
+    product.listings[0];
+  if (!matchingListing?.lastCheckedAt) return false;
+  const age = Date.now() - new Date(matchingListing.lastCheckedAt).getTime();
+  return Number.isFinite(age) && age >= 0 && age < CACHE_TTL_MS;
+}
+
+function isShortenerUrl(urlString) {
+  try {
+    const host = new URL(urlString).hostname.replace(/^www\./, '').toLowerCase();
+    return SHORTENER_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+function sendError(res, err, fallbackMessage) {
+  if (err instanceof ScrapeError) {
+    return res.status(err.statusCode || 422).json({
+      error: err.message,
+      code: err.code,
+      ...(err.store ? { store: err.store } : {}),
+      ...(err.canonicalUrl ? { canonicalUrl: err.canonicalUrl } : {}),
+    });
+  }
+  if (err && typeof err.statusCode === 'number') {
+    return res.status(err.statusCode).json({ error: err.message });
+  }
+  console.error('[products]', err);
+  return res.status(500).json({ error: fallbackMessage });
+}
+
+export function createProductsRouter({
+  scraper = scrapeProductFromUrl,
+  resolver = resolveRedirectsSafely,
+  store = defaultProductStore,
+  matcher = findCrossStoreMatches,
+  discoverer = discoverLiveProducts,
+  onProductUpdated = checkAlertsForProduct,
+} = {}) {
+  const router = express.Router();
+
+  // ─── POST /api/products/track ──────────────────────────────────────────────
+  router.post('/track', optionalAuth, async (req, res) => {
+    try {
+      const rawUrl = req.body?.url;
+      const forceRefresh = Boolean(req.body?.forceRefresh);
+      const autoCompare = Boolean(req.body?.autoCompare);
+      const userId = req.user?.id || '';
+
+      validateProductUrl(rawUrl);
+      const initialCanonical = canonicalizeUrl(rawUrl);
+
+      if (!forceRefresh && !isShortenerUrl(initialCanonical)) {
+        const cachedProduct = await store.findProductByUrl(initialCanonical);
+        if (isFreshCache(cachedProduct, initialCanonical)) {
+          return res.json({
+            product: withAffiliateUrls(cachedProduct),
+            cached: true,
+          });
+        }
+      }
+
+      let scraped;
+      if (scraper === scrapeProductFromUrl && isShortenerUrl(initialCanonical)) {
+        const resolved = await resolver(rawUrl);
+        if (!forceRefresh) {
+          const cachedResolved = await store.findProductByUrl(resolved.canonicalUrl);
+          if (isFreshCache(cachedResolved, resolved.canonicalUrl)) {
+            return res.json({
+              product: withAffiliateUrls(cachedResolved),
+              cached: true,
+            });
+          }
+        }
+        scraped = parseProductHtml(resolved.html, resolved.finalUrl, resolved.status);
+      } else {
+        scraped = await scraper(rawUrl);
+        const resolvedCanonical = scraped?.listing?.canonicalUrl;
+        if (!forceRefresh && resolvedCanonical && resolvedCanonical !== initialCanonical) {
+          const cachedResolved = await store.findProductByUrl(resolvedCanonical);
+          if (isFreshCache(cachedResolved, resolvedCanonical)) {
+            return res.json({
+              product: withAffiliateUrls(cachedResolved),
+              cached: true,
+            });
+          }
+        }
+      }
+
+      let saved = await store.upsertProductFromListing({
+        ...scraped,
+        addedBy: userId,
+        incrementTrackCount: true,
+      });
+
+      let compareWarnings;
+      if (autoCompare) {
+        try {
+          const { matches = [], warnings = [] } = await matcher(saved, { timeoutMs: 4500 });
+          if (matches.length > 0) {
+            saved = await store.mergeListingsIntoProduct(saved.id, matches, {
+              incrementTrackCount: false,
+            });
+          }
+          if (warnings.length > 0) compareWarnings = warnings;
+        } catch (compareErr) {
+          compareWarnings = [{ store: 'All', reason: compareErr?.message || 'Auto-compare failed' }];
+        }
+      }
+
+      if (onProductUpdated) {
+        await onProductUpdated(saved).catch((err) => {
+          console.error('[products:track] alert check failed:', err);
+        });
+      }
+
+      return res.json({
+        product: withAffiliateUrls(saved),
+        cached: false,
+        ...(compareWarnings ? { compareWarnings } : {}),
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to track product URL.');
+    }
+  });
+
+  // ─── GET /api/products ─────────────────────────────────────────────────────
+  router.get('/', async (req, res) => {
+    try {
+      const result = await store.searchProducts({
+        query: req.query.q,
+        category: req.query.category,
+        brand: req.query.brand,
+        store: req.query.store,
+        minPrice: req.query.minPrice,
+        maxPrice: req.query.maxPrice,
+        onlyDrops: req.query.onlyDrops,
+        sort: req.query.sort,
+        page: req.query.page,
+        limit: req.query.limit,
+      });
+
+      return res.json({
+        ...result,
+        products: result.products.map(withAffiliateUrls),
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to search tracked products.');
+    }
+  });
+
+  // ─── GET /api/products/stats ───────────────────────────────────────────────
+  router.get('/stats', async (_req, res) => {
+    try {
+      const stats = await store.getCategoryStats();
+      return res.json(stats);
+    } catch (err) {
+      return sendError(res, err, 'Failed to fetch catalog statistics.');
+    }
+  });
+
+  // ─── POST /api/products/discover ───────────────────────────────────────────
+  router.post('/discover', async (req, res) => {
+    try {
+      const query = String(req.body?.query || '').trim();
+      const category = String(req.body?.category || '').trim();
+      const limit = Number(req.body?.limit) || 12;
+
+      const { items = [], searchedStores = [], warnings = [] } = await discoverer(query, {
+        category,
+        limit,
+      });
+
+      const savedById = new Map();
+      for (const item of items) {
+        try {
+          const saved = await store.upsertProductFromListing({
+            ...item,
+            incrementTrackCount: false,
+          });
+          savedById.set(saved.id, saved);
+        } catch {
+          // Skip invalid candidate without failing the rest
+        }
+      }
+
+      const products = Array.from(savedById.values()).map(withAffiliateUrls);
+      return res.json({
+        products,
+        discoveredCount: products.length,
+        searchedStores,
+        warnings,
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to discover live store products.');
+    }
+  });
+
+  // ─── GET /api/products/drops ───────────────────────────────────────────────
+  router.get('/drops', async (req, res) => {
+    try {
+      const drops = await store.getTopPriceDrops(req.query.limit);
+      return res.json({
+        products: drops.map(withAffiliateUrls),
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to fetch price drops.');
+    }
+  });
+
+  // ─── GET /api/products/:idOrSlug ───────────────────────────────────────────
+  router.get('/:idOrSlug', async (req, res) => {
+    try {
+      const product = await store.findProductByIdOrSlug(req.params.idOrSlug);
+      if (!product) {
+        return res.status(404).json({ error: 'Product not found.' });
+      }
+      return res.json({
+        product: withAffiliateUrls(product),
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to load product details.');
+    }
+  });
+
+  // ─── POST /api/products/:idOrSlug/refresh ──────────────────────────────────
+  router.post('/:idOrSlug/refresh', async (req, res) => {
+    try {
+      const existing = await store.findProductByIdOrSlug(req.params.idOrSlug);
+      if (!existing) {
+        return res.status(404).json({ error: 'Product not found.' });
+      }
+
+      const listings = Array.isArray(existing.listings) ? existing.listings : [];
+      if (listings.length === 0) {
+        return res.status(422).json({
+          error: 'Product has no store listings to refresh.',
+          code: 'NO_LISTINGS',
+        });
+      }
+
+      const settled = await Promise.allSettled(
+        listings.map((listing) => scraper(listing.canonicalUrl || listing.url))
+      );
+
+      const refreshedListings = [];
+      const errors = [];
+
+      settled.forEach((outcome, index) => {
+        const listing = listings[index];
+        if (outcome.status === 'fulfilled' && outcome.value?.listing) {
+          refreshedListings.push(outcome.value.listing);
+        } else {
+          const reason = outcome.status === 'rejected' ? outcome.reason : new Error('Scrape failed');
+          errors.push({
+            store: listing.store,
+            url: listing.canonicalUrl || listing.url,
+            error: reason?.message || 'Refresh failed.',
+            code: reason?.code || 'REFRESH_FAILED',
+          });
+        }
+      });
+
+      if (refreshedListings.length === 0) {
+        return res.status(422).json({
+          error: errors[0]?.error || 'Failed to refresh product prices.',
+          code: errors[0]?.code || 'REFRESH_FAILED',
+          errors,
+        });
+      }
+
+      const updated = await store.upsertProductFromListing({
+        productId: existing.id,
+        title: existing.title,
+        listings: refreshedListings,
+        incrementTrackCount: false,
+      });
+
+      if (onProductUpdated) {
+        await onProductUpdated(updated).catch((err) => {
+          console.error('[products:refresh] alert check failed:', err);
+        });
+      }
+
+      return res.json({
+        product: withAffiliateUrls(updated),
+        refreshedCount: refreshedListings.length,
+        failedCount: errors.length,
+        errors,
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to refresh product prices.');
+    }
+  });
+
+  // ─── POST /api/products/:idOrSlug/compare ──────────────────────────────────
+  router.post('/:idOrSlug/compare', async (req, res) => {
+    try {
+      const existing = await store.findProductByIdOrSlug(req.params.idOrSlug);
+      if (!existing) {
+        return res.status(404).json({ error: 'Product not found.' });
+      }
+
+      const { matches = [], searchedStores = [], warnings = [] } = await matcher(existing);
+      const existingUrls = new Set(
+        (existing.listings || []).flatMap((l) => [l.canonicalUrl, l.url].filter(Boolean))
+      );
+
+      let updatedProduct = existing;
+      if (matches.length > 0) {
+        updatedProduct = await store.mergeListingsIntoProduct(existing.id, matches, {
+          incrementTrackCount: false,
+        });
+        if (onProductUpdated) {
+          await onProductUpdated(updatedProduct).catch((err) => {
+            console.error('[products:compare] alert check failed:', err);
+          });
+        }
+      }
+
+      const addedListings = matches
+        .filter((m) => !existingUrls.has(m.canonicalUrl || m.url))
+        .map((m) => ({
+          ...m,
+          affiliateUrl: buildAffiliateUrl(m.url || m.canonicalUrl, m.store),
+        }));
+
+      return res.json({
+        product: withAffiliateUrls(updatedProduct),
+        addedListings,
+        searchedStores,
+        warnings,
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to compare prices across stores.');
+    }
+  });
+
+  // ─── POST /api/products/:idOrSlug/listings ─────────────────────────────────
+  router.post('/:idOrSlug/listings', async (req, res) => {
+    try {
+      const existing = await store.findProductByIdOrSlug(req.params.idOrSlug);
+      if (!existing) {
+        return res.status(404).json({ error: 'Product not found.' });
+      }
+
+      const rawUrl = req.body?.url;
+      validateProductUrl(rawUrl);
+
+      const scraped = await scraper(rawUrl);
+      const updated = await store.mergeListingsIntoProduct(existing.id, [scraped.listing], {
+        incrementTrackCount: true,
+      });
+
+      if (onProductUpdated) {
+        await onProductUpdated(updated).catch((err) => {
+          console.error('[products:listings] alert check failed:', err);
+        });
+      }
+
+      const targetUrl = scraped.listing.canonicalUrl || scraped.listing.url;
+      const withAffiliate = withAffiliateUrls(updated);
+      const addedListing =
+        withAffiliate.listings.find(
+          (l) => l.canonicalUrl === targetUrl || l.url === targetUrl
+        ) || {
+          ...scraped.listing,
+          affiliateUrl: buildAffiliateUrl(targetUrl, scraped.listing.store),
+        };
+
+      return res.json({
+        product: withAffiliate,
+        addedListing,
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to attach store listing.');
+    }
+  });
+
+  return router;
+}
+
+export default createProductsRouter();

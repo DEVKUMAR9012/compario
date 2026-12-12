@@ -21,3 +21,7 @@ export async function connectDB() {
     // Don't exit — let server keep running so you can update .env
   }
 }
+
+export function isMongoConnected() {
+  return mongoose.connection.readyState === 1;
+}

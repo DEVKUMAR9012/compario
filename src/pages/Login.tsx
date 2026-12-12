@@ -7,15 +7,20 @@ import {
   useReducedMotion,
   type MotionValue,
 } from 'framer-motion';
-import { Check, Eye, EyeOff, Heart, Loader2, ShieldCheck, Star } from 'lucide-react';
+import { Check, Eye, EyeOff, Heart, Loader2, Star } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import Logo from '../components/Logo';
+import { useAuth } from '../contexts/AuthContext';
+import { getAuthErrorMessage } from '../lib/authError';
+import { requestGoogleAccessToken } from '../lib/googleAuth';
 
 /* ═══════════════════════════════════════════════════════════════════════
    CONSTANTS
 ═══════════════════════════════════════════════════════════════════════ */
 type Focus = 'none' | 'email' | 'password';
 type Phase = 'idle' | 'loading';
+type Mode = 'signin' | 'signup' | 'forgot';
+type ForgotStep = 'request' | 'reset';
 
 // Logical canvas for the price network. Everything is positioned as an
 // offset from the hub (the canvas centre) and the whole thing is scaled
@@ -575,13 +580,33 @@ interface FieldProps {
   type: string;
   value: string;
   autoComplete: string;
+  placeholder?: string;
+  required?: boolean;
+  minLength?: number;
+  maxLength?: number;
+  inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
   onChange: (v: string) => void;
   onFocus: () => void;
   onBlur: () => void;
   trailing?: ReactNode;
 }
 
-function Field({ id, label, type, value, autoComplete, onChange, onFocus, onBlur, trailing }: FieldProps) {
+function Field({
+  id,
+  label,
+  type,
+  value,
+  autoComplete,
+  placeholder,
+  required = true,
+  minLength,
+  maxLength,
+  inputMode,
+  onChange,
+  onFocus,
+  onBlur,
+  trailing,
+}: FieldProps) {
   return (
     <div className="group relative">
       <label
@@ -595,10 +620,13 @@ function Field({ id, label, type, value, autoComplete, onChange, onFocus, onBlur
         id={id}
         name={id}
         type={type}
-        required
+        required={required}
+        minLength={minLength}
+        maxLength={maxLength}
+        inputMode={inputMode}
         value={value}
         autoComplete={autoComplete}
-        placeholder={label}
+        placeholder={placeholder ?? label}
         onChange={(e) => onChange(e.target.value)}
         onFocus={onFocus}
         onBlur={onBlur}
@@ -614,19 +642,37 @@ function Field({ id, label, type, value, autoComplete, onChange, onFocus, onBlur
 ═══════════════════════════════════════════════════════════════════════ */
 export default function Login() {
   const navigate = useNavigate();
+  const {
+    user,
+    loading: authLoading,
+    login,
+    register,
+    loginWithGoogleToken,
+    getAuthConfig,
+    requestPasswordReset,
+    resetPassword,
+  } = useAuth();
   const reduce = !!useReducedMotion();
   const isDesktop = useIsDesktop();
   const { scale: canvasScale, sx, sy } = useCanvasMetrics();
   const containerRef = useRef<HTMLDivElement>(null);
   const timer = useRef<number | null>(null);
 
+  const [mode, setMode] = useState<Mode>('signin');
+  const [forgotStep, setForgotStep] = useState<ForgotStep>('request');
   const [focus, setFocus] = useState<Focus>('none');
   const [phase, setPhase] = useState<Phase>('idle');
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
   const [showPw, setShowPw] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
 
   const loading = phase === 'loading';
+  const busy = loading || googleLoading;
   // "Charged" = password field active, or both fields filled → green burst
   const charged = !loading && (focus === 'password' || (email.length > 0 && password.length > 0));
   const compress = charged ? 0.86 : focus === 'email' ? 0.94 : 1;
@@ -656,13 +702,127 @@ export default function Login() {
 
   useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Redirect already-authenticated visitors away from /login
+  useEffect(() => {
+    if (!authLoading && user && phase === 'idle' && !googleLoading) {
+      navigate('/', { replace: true });
+    }
+  }, [authLoading, user, phase, googleLoading, navigate]);
+
+  const finishAndNavigate = (startedAt: number) => {
+    const remaining = reduce ? 0 : Math.max(0, 850 - (Date.now() - startedAt));
+    timer.current = window.setTimeout(() => navigate('/', { replace: true }), remaining);
+  };
+
+  const switchMode = (nextMode: Mode) => {
+    setMode(nextMode);
+    setForgotStep('request');
+    setError('');
+    setNotice('');
+    setPassword('');
+    setOtp('');
+    setFocus('none');
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading) return;
+    if (busy) return;
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Please enter your email address.');
+      return;
+    }
+
+    setError('');
+    setNotice('');
+
+    if (mode === 'forgot') {
+      if (forgotStep === 'request') {
+        setGoogleLoading(true);
+        try {
+          const msg = await requestPasswordReset(cleanEmail);
+          setNotice(msg);
+          setForgotStep('reset');
+        } catch (err) {
+          setError(getAuthErrorMessage(err, 'Could not send reset code.'));
+        } finally {
+          setGoogleLoading(false);
+        }
+        return;
+      }
+
+      if (otp.trim().length !== 6) {
+        setError('Please enter the 6-digit verification code.');
+        return;
+      }
+      if (password.length < 6) {
+        setError('New password must be at least 6 characters.');
+        return;
+      }
+
+      const startedAt = Date.now();
+      setPhase('loading');
+      setFocus('none');
+      try {
+        await resetPassword(cleanEmail, otp.trim(), password);
+        finishAndNavigate(startedAt);
+      } catch (err) {
+        setPhase('idle');
+        setError(getAuthErrorMessage(err, 'Could not reset password.'));
+      }
+      return;
+    }
+
+    if (mode === 'signup' && password.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    const startedAt = Date.now();
     setPhase('loading');
     setFocus('none');
-    // TODO: replace with your real sign-in call, then navigate on success.
-    timer.current = window.setTimeout(() => navigate('/'), 3600);
+
+    try {
+      if (mode === 'signup') {
+        await register(name.trim(), cleanEmail, password);
+      } else {
+        await login(cleanEmail, password);
+      }
+      finishAndNavigate(startedAt);
+    } catch (err) {
+      setPhase('idle');
+      setError(getAuthErrorMessage(err, mode === 'signup' ? 'Sign up failed.' : 'Invalid email or password.'));
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (busy) return;
+    setError('');
+    setNotice('');
+    setGoogleLoading(true);
+
+    try {
+      const { googleClientId } = await getAuthConfig();
+      if (!googleClientId) {
+        setError(
+          'Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID in server/.env (or VITE_GOOGLE_CLIENT_ID in .env) and restart the server.'
+        );
+        return;
+      }
+
+      const accessToken = await requestGoogleAccessToken(googleClientId);
+      const startedAt = Date.now();
+      setPhase('loading');
+      setFocus('none');
+      await loginWithGoogleToken({ accessToken });
+      finishAndNavigate(startedAt);
+    } catch (err) {
+      setPhase('idle');
+      setError(getAuthErrorMessage(err, 'Google sign-in failed.'));
+    } finally {
+      setGoogleLoading(false);
+    }
   };
 
   const slideOut = loading && isDesktop;
@@ -850,77 +1010,174 @@ export default function Login() {
           <Logo className="mb-7 justify-center" iconClassName="h-10 w-10" textClassName="text-[36px]" />
 
           {/* Headline */}
-          <div className="mx-auto mb-9 max-w-[300px] text-center text-[22px] font-normal leading-[1.3] text-slate-700" style={{ fontFamily: DISPLAY }}>
-            <h1 className="font-normal">Welcome back.</h1>
-            <p className="text-slate-600">Your smarter shopping decisions start here.</p>
+          <div className="mx-auto mb-7 max-w-[310px] text-center text-[22px] font-normal leading-[1.3] text-slate-700" style={{ fontFamily: DISPLAY }}>
+            <h1 className="font-normal">
+              {mode === 'signin' && 'Welcome back.'}
+              {mode === 'signup' && 'Create your account.'}
+              {mode === 'forgot' && (forgotStep === 'request' ? 'Reset your password.' : 'Verify & update.')}
+            </h1>
+            <p className="text-slate-600">
+              {mode === 'signin' && 'Your smarter shopping decisions start here.'}
+              {mode === 'signup' && 'Track prices and alerts across 840+ products.'}
+              {mode === 'forgot' && (forgotStep === 'request'
+                ? 'We will email you a 6-digit verification code.'
+                : `Enter the code sent to ${email}.`)}
+            </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-[26px]" noValidate={false}>
+          {error && (
+            <div role="alert" className="mb-5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] leading-snug text-red-700">
+              {error}
+            </div>
+          )}
+          {notice && (
+            <div role="status" className="mb-5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[13px] leading-snug text-emerald-800">
+              {notice}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="space-y-[22px]" noValidate={false}>
+            {mode === 'signup' && (
+              <Field
+                id="name" label="Full name" type="text" autoComplete="name"
+                required={false} placeholder="Alex Rivera"
+                value={name} onChange={setName}
+                onFocus={() => setFocus('email')} onBlur={() => setFocus('none')}
+              />
+            )}
+
             <Field
               id="email" label="Email address" type="email" autoComplete="email"
-              value={email} onChange={setEmail}
+              value={email} onChange={(v) => { setEmail(v); setError(''); }}
               onFocus={() => setFocus('email')} onBlur={() => setFocus('none')}
             />
 
-            <div>
+            {mode === 'forgot' && forgotStep === 'reset' && (
               <Field
-                id="password" label="Password" type={showPw ? 'text' : 'password'} autoComplete="current-password"
-                value={password} onChange={setPassword}
-                onFocus={() => setFocus('password')} onBlur={() => setFocus('none')}
-                trailing={
-                  <button
-                    type="button"
-                    onClick={() => setShowPw((s) => !s)}
-                    aria-label={showPw ? 'Hide password' : 'Show password'}
-                    aria-pressed={showPw}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-500 transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
-                  >
-                    {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
-                  </button>
-                }
+                id="otp" label="6-digit code" type="text" autoComplete="one-time-code"
+                inputMode="numeric" maxLength={6} placeholder="123456"
+                value={otp} onChange={(v) => setOtp(v.replace(/\D/g, '').slice(0, 6))}
+                onFocus={() => setFocus('email')} onBlur={() => setFocus('none')}
               />
-              <div className="mt-2 flex justify-end">
-                <button
-                  type="button"
-                  className="rounded text-[12.5px] text-slate-600 underline underline-offset-2 transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
-                >
-                  Forgot password?
-                </button>
+            )}
+
+            {(mode !== 'forgot' || forgotStep === 'reset') && (
+              <div>
+                <Field
+                  id="password"
+                  label={mode === 'forgot' ? 'New password' : 'Password'}
+                  type={showPw ? 'text' : 'password'}
+                  autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                  minLength={mode === 'signin' ? undefined : 6}
+                  placeholder={mode === 'signin' ? 'Password' : 'At least 6 characters'}
+                  value={password}
+                  onChange={(v) => { setPassword(v); setError(''); }}
+                  onFocus={() => setFocus('password')}
+                  onBlur={() => setFocus('none')}
+                  trailing={
+                    <button
+                      type="button"
+                      onClick={() => setShowPw((s) => !s)}
+                      aria-label={showPw ? 'Hide password' : 'Show password'}
+                      aria-pressed={showPw}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-500 transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
+                    >
+                      {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  }
+                />
+                {mode === 'signin' && (
+                  <div className="mt-2 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('forgot')}
+                      className="rounded text-[12.5px] text-slate-600 underline underline-offset-2 transition-colors hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
 
             <div className="space-y-2.5 pt-1">
               <motion.button
                 type="submit"
-                disabled={loading}
+                disabled={busy}
                 whileHover={reduce ? undefined : { scale: 1.012 }}
                 whileTap={reduce ? undefined : { scale: 0.98 }}
                 className="flex h-[50px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-neutral-950 text-[14.5px] font-semibold text-white shadow-sm transition-colors hover:bg-neutral-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/40 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-80"
                 style={{ outlineColor: 'transparent' }}
               >
-                {loading ? (<><Loader2 size={16} className="animate-spin" /> Verifying…</>) : 'Continue'}
+                {loading ? (
+                  <><Loader2 size={16} className="animate-spin" /> Verifying…</>
+                ) : mode === 'signup' ? (
+                  'Create account'
+                ) : mode === 'forgot' ? (
+                  forgotStep === 'request'
+                    ? (googleLoading ? <><Loader2 size={16} className="animate-spin" /> Sending…</> : 'Send reset code')
+                    : 'Reset password & sign in'
+                ) : (
+                  'Continue'
+                )}
               </motion.button>
 
-              <motion.button
-                type="button"
-                disabled={loading}
-                whileHover={reduce ? undefined : { scale: 1.012 }}
-                whileTap={reduce ? undefined : { scale: 0.98 }}
-                // TODO: hook up Google OAuth here
-                className="flex h-[50px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg border border-slate-400/80 bg-transparent text-[14.5px] font-medium text-slate-800 transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 disabled:opacity-60"
-              >
-                <GoogleIcon />
-                Continue with Google
-              </motion.button>
+              {mode !== 'forgot' && (
+                <motion.button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleGoogleSignIn}
+                  whileHover={reduce ? undefined : { scale: 1.012 }}
+                  whileTap={reduce ? undefined : { scale: 0.98 }}
+                  className="flex h-[50px] w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg border border-slate-400/80 bg-transparent text-[14.5px] font-medium text-slate-800 transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 disabled:opacity-60"
+                >
+                  {googleLoading ? (
+                    <><Loader2 size={16} className="animate-spin" /> Connecting to Google…</>
+                  ) : (
+                    <><GoogleIcon /> Continue with Google</>
+                  )}
+                </motion.button>
+              )}
             </div>
           </form>
 
           <p className="mt-6 text-center text-[12.5px] text-slate-500">
-            No account?{' '}
-            {/* TODO: point this at your sign-up route */}
-            <button type="button" className="rounded font-semibold text-slate-800 underline underline-offset-2 hover:text-black focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20">
-              Create one free
-            </button>
+            {mode === 'signin' && (
+              <>
+                No account?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('signup')}
+                  className="rounded font-semibold text-slate-800 underline underline-offset-2 hover:text-black focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
+                >
+                  Create one free
+                </button>
+              </>
+            )}
+            {mode === 'signup' && (
+              <>
+                Already have an account?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('signin')}
+                  className="rounded font-semibold text-slate-800 underline underline-offset-2 hover:text-black focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
+                >
+                  Sign in
+                </button>
+              </>
+            )}
+            {mode === 'forgot' && (
+              <>
+                Remembered your password?{' '}
+                <button
+                  type="button"
+                  onClick={() => switchMode('signin')}
+                  className="rounded font-semibold text-slate-800 underline underline-offset-2 hover:text-black focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20"
+                >
+                  Back to sign in
+                </button>
+              </>
+            )}
           </p>
         </div>
       </motion.div>

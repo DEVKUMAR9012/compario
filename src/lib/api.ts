@@ -1,0 +1,197 @@
+import axios from 'axios';
+import type {
+  CatalogStats,
+  CompareResponse,
+  DashboardSummary,
+  DiscoverResponse,
+  FetchProductsParams,
+  PriceAlertItem,
+  SearchProductsResponse,
+  StoreListing,
+  TrackedProduct,
+  WishlistEntry,
+} from '../types/trackedProduct';
+
+export const api = axios.create({
+  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5001/api',
+  withCredentials: true,
+});
+
+api.interceptors.request.use((config) => {
+  if (typeof window !== 'undefined') {
+    const token = window.localStorage.getItem('compario_token');
+    if (token && !config.headers?.Authorization) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+  }
+  return config;
+});
+
+export interface ApiErrorInfo {
+  message: string;
+  code?: string;
+  store?: string;
+  canonicalUrl?: string;
+  status?: number;
+}
+
+export function extractApiError(
+  err: unknown,
+  fallback = 'Something went wrong. Please try again.'
+): ApiErrorInfo {
+  if (axios.isAxiosError(err)) {
+    const status = err.response?.status;
+    const data = err.response?.data as
+      | { error?: string; code?: string; store?: string; canonicalUrl?: string }
+      | undefined;
+
+    if (!err.response) {
+      return {
+        message: 'Cannot reach the Compario server (http://localhost:5001). Please make sure it is running.',
+        code: 'NETWORK_ERROR',
+      };
+    }
+
+    if (status === 401) {
+      return {
+        message: data?.error || 'Please sign in to continue.',
+        code: data?.code || 'UNAUTHORIZED',
+        status,
+      };
+    }
+
+    return {
+      message: data?.error || fallback,
+      code: data?.code,
+      store: data?.store,
+      canonicalUrl: data?.canonicalUrl,
+      status,
+    };
+  }
+
+  if (err instanceof Error && err.message) {
+    return { message: err.message };
+  }
+
+  return { message: fallback };
+}
+
+const SHOPPING_URL_RE =
+  /^(?:https?:\/\/|(?:www\.|m\.)?(?:amazon\.|amzn\.|flipkart\.|fkrt\.|croma\.|reliancedigital\.|myntra\.|ajio\.|tatacliq\.|jiomart\.|vijaysales\.|nykaa\.|meesho\.|snapdeal\.))/i;
+
+export function looksLikeShoppingUrl(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  return SHOPPING_URL_RE.test(trimmed);
+}
+
+export function normalizeShoppingUrl(input: string): string {
+  const trimmed = input.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export async function trackProductUrl(
+  url: string,
+  options: { autoCompare?: boolean; forceRefresh?: boolean } = {}
+): Promise<{
+  product: TrackedProduct;
+  cached: boolean;
+  compareWarnings?: { store: string; reason: string }[];
+}> {
+  const res = await api.post('/products/track', {
+    url: normalizeShoppingUrl(url),
+    autoCompare: options.autoCompare ?? false,
+    forceRefresh: options.forceRefresh ?? false,
+  });
+  return res.data;
+}
+
+export async function fetchProducts(
+  params: FetchProductsParams = {}
+): Promise<SearchProductsResponse> {
+  const res = await api.get('/products', { params });
+  return res.data;
+}
+
+export async function fetchProductStats(): Promise<CatalogStats> {
+  const res = await api.get('/products/stats');
+  return res.data;
+}
+
+export async function discoverLiveProducts(params: {
+  query?: string;
+  category?: string;
+  limit?: number;
+}): Promise<DiscoverResponse> {
+  const res = await api.post('/products/discover', params);
+  return res.data;
+}
+
+export async function fetchPriceDrops(limit = 24): Promise<TrackedProduct[]> {
+  const res = await api.get('/products/drops', { params: { limit } });
+  return res.data.products || [];
+}
+
+export async function fetchProductByIdOrSlug(idOrSlug: string): Promise<TrackedProduct> {
+  const res = await api.get(`/products/${encodeURIComponent(idOrSlug)}`);
+  return res.data.product;
+}
+
+export async function compareProductAcrossStores(idOrSlug: string): Promise<CompareResponse> {
+  const res = await api.post(`/products/${encodeURIComponent(idOrSlug)}/compare`);
+  return res.data;
+}
+
+export async function attachStoreListing(
+  idOrSlug: string,
+  url: string
+): Promise<{ product: TrackedProduct; addedListing: StoreListing }> {
+  const res = await api.post(`/products/${encodeURIComponent(idOrSlug)}/listings`, {
+    url: normalizeShoppingUrl(url),
+  });
+  return res.data;
+}
+
+export async function refreshProductPrices(idOrSlug: string): Promise<{
+  product: TrackedProduct;
+  refreshedCount: number;
+  failedCount: number;
+}> {
+  const res = await api.post(`/products/${encodeURIComponent(idOrSlug)}/refresh`);
+  return res.data;
+}
+
+export async function fetchAlerts(): Promise<PriceAlertItem[]> {
+  const res = await api.get('/alerts');
+  return res.data.alerts || [];
+}
+
+export async function createOrUpdateAlert(
+  productId: string,
+  targetPrice: number
+): Promise<{ alert: PriceAlertItem; alreadyBelowTarget: boolean }> {
+  const res = await api.post('/alerts', { productId, targetPrice });
+  return res.data;
+}
+
+export async function deleteAlert(alertId: string): Promise<void> {
+  await api.delete(`/alerts/${encodeURIComponent(alertId)}`);
+}
+
+export async function fetchWishlist(): Promise<WishlistEntry[]> {
+  const res = await api.get('/wishlist');
+  return res.data.wishlist || [];
+}
+
+export async function toggleWishlist(
+  productId: string
+): Promise<{ wishlisted: boolean; productId: string }> {
+  const res = await api.post('/wishlist/toggle', { productId });
+  return res.data;
+}
+
+export async function fetchDashboardSummary(): Promise<DashboardSummary> {
+  const res = await api.get('/dashboard/summary');
+  return res.data;
+}

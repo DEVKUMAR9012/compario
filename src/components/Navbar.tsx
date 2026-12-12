@@ -1,28 +1,46 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Search, Heart, Bell, User, LogOut, ChevronDown } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth, type AuthUser } from '../contexts/AuthContext';
+import { looksLikeShoppingUrl, normalizeShoppingUrl } from '../lib/api';
 import Logo from './Logo';
 
-export default function Navbar() {
-  const [searchTerm, setSearchTerm] = useState('');
+function UserAvatar({ user, light }: { user: AuthUser; light?: boolean }) {
+  if (user.avatar) {
+    return (
+      <img
+        src={user.avatar}
+        alt={user.name || user.email}
+        referrerPolicy="no-referrer"
+        className="h-6 w-6 rounded-full object-cover border border-slate-200"
+      />
+    );
+  }
+  return (
+    <div
+      className={
+        light
+          ? 'bg-emerald-50 border border-emerald-200 p-1.5 rounded-full'
+          : 'bg-primary/20 border border-primary/30 p-1.5 rounded-full'
+      }
+    >
+      <User className={light ? 'w-4 h-4 text-emerald-700' : 'w-4 h-4 text-primary'} />
+    </div>
+  );
+}
+
+function UserMenu({
+  user,
+  onLogout,
+  light = false,
+}: {
+  user: AuthUser;
+  onLogout: () => Promise<void>;
+  light?: boolean;
+}) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const navigate = useNavigate();
-  const location = useLocation();
-  const { user, loading, logout } = useAuth();
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const isHome = location.pathname === '/';
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (searchTerm.trim()) {
-      navigate(`/search?q=${encodeURIComponent(searchTerm.trim())}`);
-    } else {
-      navigate('/search');
-    }
-  };
-
-  // Close dropdown on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
@@ -35,7 +53,108 @@ export default function Navbar() {
 
   const handleLogout = async () => {
     setDropdownOpen(false);
-    await logout();
+    await onLogout();
+  };
+
+  return (
+    <div className="relative" ref={dropdownRef}>
+      <button
+        onClick={() => setDropdownOpen((v) => !v)}
+        className={
+          light
+            ? 'flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1.5 pl-1.5 pr-3 text-slate-800 shadow-sm transition-colors hover:border-slate-300'
+            : 'flex items-center gap-2 p-1.5 pr-3 text-text-secondary hover:text-text-primary hover:bg-background rounded-full transition-colors border border-transparent hover:border-border'
+        }
+      >
+        <UserAvatar user={user} light={light} />
+        <span className="text-sm font-medium hidden sm:block max-w-[110px] truncate">
+          {user.name || user.email.split('@')[0]}
+        </span>
+        <ChevronDown
+          className={`w-3 h-3 hidden sm:block transition-transform duration-200 ${dropdownOpen ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      {dropdownOpen && (
+        <div
+          className={
+            light
+              ? 'absolute right-0 top-full mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150'
+              : 'absolute right-0 top-full mt-2 w-56 bg-surface border border-border rounded-xl shadow-xl overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150'
+          }
+        >
+          <div className={light ? 'px-4 py-3 border-b border-slate-100' : 'px-4 py-3 border-b border-border'}>
+            <p className={light ? 'text-sm font-semibold text-slate-900 truncate' : 'text-sm font-semibold text-text-primary truncate'}>
+              {user.name || 'Compario User'}
+            </p>
+            <p className={light ? 'text-xs text-slate-500 truncate mt-0.5' : 'text-xs text-text-secondary truncate mt-0.5'}>
+              {user.email}
+            </p>
+          </div>
+          <div className="py-1">
+            <Link
+              to="/dashboard"
+              onClick={() => setDropdownOpen(false)}
+              className={
+                light
+                  ? 'flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors'
+                  : 'flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:text-text-primary hover:bg-background transition-colors'
+              }
+            >
+              <Bell className="w-4 h-4" />
+              Dashboard
+            </Link>
+            <Link
+              to="/wishlist"
+              onClick={() => setDropdownOpen(false)}
+              className={
+                light
+                  ? 'flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors'
+                  : 'flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:text-text-primary hover:bg-background transition-colors'
+              }
+            >
+              <Heart className="w-4 h-4" />
+              Wishlist
+            </Link>
+          </div>
+          <div className={light ? 'border-t border-slate-100 py-1' : 'border-t border-border py-1'}>
+            <button
+              onClick={handleLogout}
+              className={
+                light
+                  ? 'w-full flex items-center gap-3 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 transition-colors'
+                  : 'w-full flex items-center gap-3 px-4 py-2.5 text-sm text-red-400 hover:text-red-300 hover:bg-red-500/5 transition-colors'
+              }
+            >
+              <LogOut className="w-4 h-4" />
+              Sign out
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Navbar() {
+  const [searchTerm, setSearchTerm] = useState('');
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user, loading, logout } = useAuth();
+  const isHome = location.pathname === '/';
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = searchTerm.trim();
+    if (!raw) {
+      navigate('/search');
+      return;
+    }
+    if (looksLikeShoppingUrl(raw)) {
+      navigate(`/search?trackUrl=${encodeURIComponent(normalizeShoppingUrl(raw))}`);
+      return;
+    }
+    navigate(`/search?q=${encodeURIComponent(raw)}`);
   };
 
   if (isHome) {
@@ -54,9 +173,7 @@ export default function Navbar() {
 
             <div className="flex shrink-0 items-center gap-2">
               {user ? (
-                <Link to="/dashboard" className="hidden rounded-full px-4 py-2 text-sm font-medium text-slate-700 hover:bg-white sm:block">
-                  Dashboard
-                </Link>
+                <UserMenu user={user} onLogout={logout} light />
               ) : !loading ? (
                 <button
                   onClick={() => navigate('/login')}
@@ -91,7 +208,7 @@ export default function Navbar() {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search 800+ products, brands or models..."
+              placeholder="Paste product URL or search live products..."
               className="block w-full pl-10 pr-16 py-2.5 bg-background border border-transparent rounded-xl text-sm placeholder-text-secondary focus:border-primary focus:bg-surface focus:ring-1 focus:ring-primary outline-none transition-all duration-200"
             />
             <div className="absolute inset-y-0 right-0 pr-3 flex items-center">
@@ -124,59 +241,7 @@ export default function Navbar() {
             {loading ? (
               <div className="w-8 h-8 rounded-full bg-border animate-pulse" />
             ) : user ? (
-              /* Logged in — user dropdown */
-              <div className="relative" ref={dropdownRef}>
-                <button
-                  onClick={() => setDropdownOpen((v) => !v)}
-                  className="flex items-center gap-2 p-1.5 pr-3 text-text-secondary hover:text-text-primary hover:bg-background rounded-full transition-colors border border-transparent hover:border-border"
-                >
-                  <div className="bg-primary/20 border border-primary/30 p-1.5 rounded-full">
-                    <User className="w-4 h-4 text-primary" />
-                  </div>
-                  <span className="text-sm font-medium hidden sm:block max-w-[100px] truncate">
-                    {user.name || user.email.split('@')[0]}
-                  </span>
-                  <ChevronDown className={`w-3 h-3 hidden sm:block transition-transform duration-200 ${dropdownOpen ? 'rotate-180' : ''}`} />
-                </button>
-
-                {/* Dropdown */}
-                {dropdownOpen && (
-                  <div className="absolute right-0 top-full mt-2 w-56 bg-surface border border-border rounded-xl shadow-xl overflow-hidden z-50 animate-in fade-in slide-in-from-top-2 duration-150">
-                    {/* User info */}
-                    <div className="px-4 py-3 border-b border-border">
-                      <p className="text-sm font-semibold text-text-primary truncate">{user.name || 'Compario User'}</p>
-                      <p className="text-xs text-text-secondary truncate mt-0.5">{user.email}</p>
-                    </div>
-                    <div className="py-1">
-                      <Link
-                        to="/dashboard"
-                        onClick={() => setDropdownOpen(false)}
-                        className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:text-text-primary hover:bg-background transition-colors"
-                      >
-                        <Bell className="w-4 h-4" />
-                        Dashboard
-                      </Link>
-                      <Link
-                        to="/wishlist"
-                        onClick={() => setDropdownOpen(false)}
-                        className="flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:text-text-primary hover:bg-background transition-colors"
-                      >
-                        <Heart className="w-4 h-4" />
-                        Wishlist
-                      </Link>
-                    </div>
-                    <div className="border-t border-border py-1">
-                      <button
-                        onClick={handleLogout}
-                        className="w-full flex items-center gap-3 px-4 py-2.5 text-sm text-red-400 hover:text-red-300 hover:bg-red-500/5 transition-colors"
-                      >
-                        <LogOut className="w-4 h-4" />
-                        Sign out
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              <UserMenu user={user} onLogout={logout} />
             ) : (
               /* Not logged in — navigate to login page */
               <button

@@ -1,26 +1,69 @@
-import { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { SlidersHorizontal, Check, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { useState, useEffect, useRef, useMemo } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  SlidersHorizontal,
+  Check,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  Link2,
+  Loader2,
+  Sparkles,
+  RefreshCw,
+} from 'lucide-react';
 import ProductCard from '../components/ProductCard';
 import { CATEGORIES } from '../data/categories';
-import { searchProducts, getAllProducts } from '../data/products';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  discoverLiveProducts,
+  extractApiError,
+  fetchProducts,
+  fetchProductStats,
+  fetchWishlist,
+  trackProductUrl,
+} from '../lib/api';
 
 const ITEMS_PER_PAGE = 20;
+const DEFAULT_STORES = [
+  'Amazon',
+  'Flipkart',
+  'Croma',
+  'Reliance Digital',
+  'Myntra',
+  'Tata Cliq',
+  'JioMart',
+  'Vijay Sales',
+];
 
 export default function SearchResults() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user } = useAuth();
+
   const queryParam = searchParams.get('q') || '';
   const categoryParam = searchParams.get('category') || 'all';
+  const trackUrlParam = searchParams.get('trackUrl') || '';
+
+  const [urlInput, setUrlInput] = useState('');
+  const [trackError, setTrackError] = useState('');
+  const [discoverNotices, setDiscoverNotices] = useState<string[]>([]);
 
   const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
   const [minPrice, setMinPrice] = useState<string>('');
   const [maxPrice, setMaxPrice] = useState<string>('');
   const [selectedStores, setSelectedStores] = useState<string[]>([]);
   const [hasPriceDropOnly, setHasPriceDropOnly] = useState(false);
-  const [sortBy, setSortBy] = useState<'relevance' | 'price-asc' | 'price-desc' | 'drop-desc' | 'rating-desc'>('relevance');
+  const [sortBy, setSortBy] = useState<'relevance' | 'price-asc' | 'price-desc' | 'drop-desc' | 'popular'>(
+    'relevance'
+  );
   const [currentPage, setCurrentPage] = useState(1);
 
-  // Reset page and filters on query/category change
+  const autoDiscoveredKeysRef = useRef<Set<string>>(new Set());
+  const trackedParamRef = useRef<string>('');
+
+  // Reset filters when query/category changes
   useEffect(() => {
     setCurrentPage(1);
     setSelectedBrands([]);
@@ -28,69 +71,173 @@ export default function SearchResults() {
     setMaxPrice('');
     setSelectedStores([]);
     setHasPriceDropOnly(false);
+    setDiscoverNotices([]);
   }, [queryParam, categoryParam]);
 
-  // Find all available brands and stores for current category or query
-  const categoryProducts = useMemo(() => {
-    const all = getAllProducts();
-    if (categoryParam && categoryParam !== 'all') {
-      return all.filter(p => p.category.toLowerCase() === categoryParam.toLowerCase());
-    }
-    return all;
-  }, [categoryParam]);
+  const { data: stats } = useQuery({
+    queryKey: ['product-stats'],
+    queryFn: fetchProductStats,
+    staleTime: 30_000,
+  });
 
-  const availableBrands = useMemo(() => {
-    const brandMap = new Map<string, number>();
-    for (const p of categoryProducts) {
-      brandMap.set(p.brand, (brandMap.get(p.brand) || 0) + 1);
-    }
-    return Array.from(brandMap.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([brand, count]) => ({ brand, count }));
-  }, [categoryProducts]);
+  const { data: wishlist = [] } = useQuery({
+    queryKey: ['wishlist'],
+    queryFn: fetchWishlist,
+    enabled: Boolean(user),
+  });
 
+  const wishlistIds = useMemo(() => new Set(wishlist.map((w) => w.productId)), [wishlist]);
+
+  const {
+    data: searchData,
+    isLoading,
+    isFetching,
+  } = useQuery({
+    queryKey: [
+      'products',
+      queryParam,
+      categoryParam,
+      selectedBrands,
+      selectedStores,
+      minPrice,
+      maxPrice,
+      hasPriceDropOnly,
+      sortBy,
+      currentPage,
+    ],
+    queryFn: () =>
+      fetchProducts({
+        q: queryParam || undefined,
+        category: categoryParam !== 'all' ? categoryParam : undefined,
+        brand: selectedBrands.length > 0 ? selectedBrands.join(',') : undefined,
+        store: selectedStores.length > 0 ? selectedStores.join(',') : undefined,
+        minPrice: minPrice || undefined,
+        maxPrice: maxPrice || undefined,
+        onlyDrops: hasPriceDropOnly || undefined,
+        sort: sortBy,
+        page: currentPage,
+        limit: ITEMS_PER_PAGE,
+      }),
+  });
+
+  const trackMutation = useMutation({
+    mutationFn: (url: string) => trackProductUrl(url, { autoCompare: false }),
+    onSuccess: (res) => {
+      setTrackError('');
+      setUrlInput('');
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['products-recent-home'] });
+      queryClient.invalidateQueries({ queryKey: ['product-stats'] });
+      navigate(`/product/${res.product.slug || res.product.id}?autoCompare=1`);
+    },
+    onError: (err) => {
+      setTrackError(
+        extractApiError(err, 'Could not extract product details from that URL.').message
+      );
+    },
+  });
+
+  const discoverMutation = useMutation({
+    mutationFn: () =>
+      discoverLiveProducts({
+        query: queryParam || undefined,
+        category: categoryParam !== 'all' ? categoryParam : undefined,
+        limit: 12,
+      }),
+    onSuccess: (res) => {
+      if (res.warnings?.length > 0) {
+        const failedStores = res.warnings.map((w) => w.store).join(', ');
+        setDiscoverNotices([
+          `Live store search warnings (${failedStores}). You can always paste any direct product URL above for instant tracking.`,
+        ]);
+      } else {
+        setDiscoverNotices([]);
+      }
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['product-stats'] });
+    },
+    onError: (err) => {
+      setDiscoverNotices([
+        extractApiError(err, 'Live store discovery failed. Paste a direct product URL above.').message,
+      ]);
+    },
+  });
+
+  const { mutate: triggerTrackUrl } = trackMutation;
+  const { mutate: triggerDiscover, isPending: isDiscovering } = discoverMutation;
+
+  // Auto-track ?trackUrl=... coming from Navbar search
+  useEffect(() => {
+    if (trackUrlParam && trackedParamRef.current !== trackUrlParam) {
+      trackedParamRef.current = trackUrlParam;
+      setUrlInput(trackUrlParam);
+      triggerTrackUrl(trackUrlParam);
+    }
+  }, [trackUrlParam, triggerTrackUrl]);
+
+  const hasActiveFilters =
+    selectedBrands.length > 0 ||
+    selectedStores.length > 0 ||
+    Boolean(minPrice) ||
+    Boolean(maxPrice) ||
+    hasPriceDropOnly;
+
+  // Auto-discover once when opening an empty category/query with no local tracked products
+  useEffect(() => {
+    if (isLoading || isFetching || hasActiveFilters || isDiscovering) return;
+    if (!searchData || searchData.total > 0) return;
+
+    const key = `${categoryParam}::${queryParam.toLowerCase()}`;
+    if (!queryParam && categoryParam === 'all') return;
+    if (autoDiscoveredKeysRef.current.has(key)) return;
+
+    autoDiscoveredKeysRef.current.add(key);
+    triggerDiscover();
+  }, [
+    isLoading,
+    isFetching,
+    searchData,
+    hasActiveFilters,
+    categoryParam,
+    queryParam,
+    isDiscovering,
+    triggerDiscover,
+  ]);
+
+  const products = searchData?.products || [];
+  const totalItems = searchData?.total || 0;
+  const totalPages = searchData?.totalPages || 1;
+
+  const availableBrands = stats?.brands || [];
   const availableStores = useMemo(() => {
-    return ['Amazon', 'Flipkart', 'Croma', 'Reliance Digital', 'Tata Cliq', 'JioMart', 'Vijay Sales'];
-  }, []);
+    const merged = new Set([...DEFAULT_STORES, ...(stats?.stores || [])]);
+    return Array.from(merged);
+  }, [stats]);
 
-  // Filtered and sorted products
-  const filteredProducts = useMemo(() => {
-    const min = minPrice ? parseFloat(minPrice) : undefined;
-    const max = maxPrice ? parseFloat(maxPrice) : undefined;
-
-    return searchProducts(queryParam, categoryParam, {
-      brands: selectedBrands,
-      minPrice: min,
-      maxPrice: max,
-      stores: selectedStores,
-      hasPriceDrop: hasPriceDropOnly,
-      sortBy: sortBy
-    });
-  }, [queryParam, categoryParam, selectedBrands, minPrice, maxPrice, selectedStores, hasPriceDropOnly, sortBy]);
-
-  // Pagination calculation
-  const totalPages = Math.ceil(filteredProducts.length / ITEMS_PER_PAGE);
-  const paginatedProducts = useMemo(() => {
-    const start = (currentPage - 1) * ITEMS_PER_PAGE;
-    return filteredProducts.slice(start, start + ITEMS_PER_PAGE);
-  }, [filteredProducts, currentPage]);
+  const handleTrackSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!urlInput.trim() || trackMutation.isPending) return;
+    setTrackError('');
+    triggerTrackUrl(urlInput.trim());
+  };
 
   const handleBrandToggle = (brand: string) => {
     setCurrentPage(1);
-    setSelectedBrands(prev => 
-      prev.includes(brand) ? prev.filter(b => b !== brand) : [...prev, brand]
+    setSelectedBrands((prev) =>
+      prev.includes(brand) ? prev.filter((b) => b !== brand) : [...prev, brand]
     );
   };
 
   const handleStoreToggle = (store: string) => {
     setCurrentPage(1);
-    setSelectedStores(prev => 
-      prev.includes(store) ? prev.filter(s => s !== store) : [...prev, store]
+    setSelectedStores((prev) =>
+      prev.includes(store) ? prev.filter((s) => s !== store) : [...prev, store]
     );
   };
 
   const handleCategorySelect = (catId: string) => {
     const params = new URLSearchParams(searchParams);
+    params.delete('trackUrl');
     if (catId === 'all') {
       params.delete('category');
     } else {
@@ -109,51 +256,99 @@ export default function SearchResults() {
     setCurrentPage(1);
   };
 
-  const currentCategoryObj = CATEGORIES.find(c => c.id === categoryParam);
+  const currentCategoryObj = CATEGORIES.find((c) => c.id === categoryParam);
+  const categoryCounts = stats?.categoryCounts || {};
 
   return (
     <div className="flex flex-col pb-20">
-      
+      {/* Live URL Tracker Strip */}
+      <form
+        onSubmit={handleTrackSubmit}
+        className="mb-6 bg-surface border border-border rounded-2xl p-4 sm:p-5 shadow-sm"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-text-primary shrink-0">
+            <Link2 className="w-4 h-4 text-emerald-700" />
+            <span>Track Any Online Product:</span>
+          </div>
+          <div className="flex flex-1 gap-2">
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => {
+                setUrlInput(e.target.value);
+                if (trackError) setTrackError('');
+              }}
+              placeholder="Paste product link from Amazon, Flipkart, Croma, Reliance Digital, Myntra..."
+              className="flex-1 min-w-0 bg-background border border-border rounded-xl px-4 py-2.5 text-sm text-text-primary placeholder-text-secondary focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
+            />
+            <button
+              type="submit"
+              disabled={trackMutation.isPending || !urlInput.trim()}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold transition-colors shrink-0 cursor-pointer"
+            >
+              {trackMutation.isPending ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Tracking...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>Track &amp; Compare</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+        {trackError && (
+          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-red-700">
+            {trackError}
+          </div>
+        )}
+      </form>
+
       {/* Category Navigation Pills */}
       <div className="flex items-center gap-2 overflow-x-auto pb-4 mb-6 no-scrollbar">
         <button
           onClick={() => handleCategorySelect('all')}
-          className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${
+          className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${
             categoryParam === 'all'
-              ? 'bg-primary text-white shadow-sm'
-              : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-primary/40'
+              ? 'bg-emerald-700 text-white shadow-sm'
+              : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
           }`}
         >
-          All Categories (840)
+          All Categories ({stats?.total || 0})
         </button>
-        {CATEGORIES.map(cat => (
+        {CATEGORIES.map((cat) => (
           <button
             key={cat.id}
             onClick={() => handleCategorySelect(cat.id)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all ${
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${
               categoryParam === cat.id
-                ? 'bg-primary text-white shadow-sm'
-                : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-primary/40'
+                ? 'bg-emerald-700 text-white shadow-sm'
+                : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
             }`}
           >
             <cat.icon className="w-4 h-4" />
-            <span>{cat.name} (105)</span>
+            <span>
+              {cat.name} ({categoryCounts[cat.id] || 0})
+            </span>
           </button>
         ))}
       </div>
 
       <div className="flex flex-col md:flex-row gap-8">
-        
         {/* Left Sidebar Filters */}
         <aside className="w-full md:w-64 flex-shrink-0">
           <div className="flex items-center justify-between mb-4">
             <h2 className="text-lg font-bold text-text-primary flex items-center gap-2">
-              <SlidersHorizontal className="w-5 h-5 text-primary" /> Filters
+              <SlidersHorizontal className="w-5 h-5 text-emerald-700" /> Filters
             </h2>
-            {(selectedBrands.length > 0 || minPrice || maxPrice || selectedStores.length > 0 || hasPriceDropOnly) && (
-              <button 
+            {hasActiveFilters && (
+              <button
                 onClick={clearAllFilters}
-                className="text-xs text-primary font-medium hover:underline cursor-pointer"
+                className="text-xs text-emerald-700 font-medium hover:underline cursor-pointer"
               >
                 Clear All
               </button>
@@ -161,19 +356,18 @@ export default function SearchResults() {
           </div>
 
           <div className="bg-surface border border-border rounded-2xl p-5 space-y-6 shadow-sm">
-            
             {/* Price Drop Only Filter */}
             <div className="border-b border-border pb-5">
               <label className="flex items-center justify-between cursor-pointer group">
                 <span className="text-sm font-semibold text-text-primary">Price Drops Only</span>
-                <input 
-                  type="checkbox" 
+                <input
+                  type="checkbox"
                   checked={hasPriceDropOnly}
                   onChange={(e) => {
                     setHasPriceDropOnly(e.target.checked);
                     setCurrentPage(1);
                   }}
-                  className="w-4 h-4 rounded text-primary focus:ring-primary border-border cursor-pointer"
+                  className="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600 border-border cursor-pointer"
                 />
               </label>
             </div>
@@ -182,26 +376,26 @@ export default function SearchResults() {
             <div className="border-b border-border pb-5">
               <h3 className="font-semibold text-text-primary text-sm mb-3">Price Range (₹)</h3>
               <div className="flex items-center gap-2">
-                <input 
-                  type="number" 
-                  placeholder="Min" 
+                <input
+                  type="number"
+                  placeholder="Min"
                   value={minPrice}
                   onChange={(e) => {
                     setMinPrice(e.target.value);
                     setCurrentPage(1);
                   }}
-                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm focus:border-primary focus:ring-1 focus:ring-primary outline-none" 
+                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
                 />
                 <span className="text-text-secondary text-xs">to</span>
-                <input 
-                  type="number" 
-                  placeholder="Max" 
+                <input
+                  type="number"
+                  placeholder="Max"
                   value={maxPrice}
                   onChange={(e) => {
                     setMaxPrice(e.target.value);
                     setCurrentPage(1);
                   }}
-                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm focus:border-primary focus:ring-1 focus:ring-primary outline-none" 
+                  className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
                 />
               </div>
             </div>
@@ -211,35 +405,51 @@ export default function SearchResults() {
               <div className="flex items-center justify-between mb-3">
                 <h3 className="font-semibold text-text-primary text-sm">Brands</h3>
                 {selectedBrands.length > 0 && (
-                  <span className="text-[11px] text-primary font-medium">({selectedBrands.length} selected)</span>
+                  <span className="text-[11px] text-emerald-700 font-medium">
+                    ({selectedBrands.length} selected)
+                  </span>
                 )}
               </div>
-              <div className="space-y-2 max-h-56 overflow-y-auto pr-1 no-scrollbar">
-                {availableBrands.map(({ brand, count }) => {
-                  const isChecked = selectedBrands.includes(brand);
-                  return (
-                    <label 
-                      key={brand} 
-                      onClick={() => handleBrandToggle(brand)}
-                      className="flex items-center justify-between cursor-pointer py-1 px-1.5 rounded-lg hover:bg-background transition-colors group"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                          isChecked ? 'bg-primary border-primary' : 'border-border group-hover:border-primary/50 bg-background'
-                        }`}>
-                          {isChecked && <Check className="w-3 h-3 text-white stroke-[3]" />}
+              {availableBrands.length > 0 ? (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1 no-scrollbar">
+                  {availableBrands.map(({ brand, count }) => {
+                    const isChecked = selectedBrands.includes(brand);
+                    return (
+                      <label
+                        key={brand}
+                        onClick={() => handleBrandToggle(brand)}
+                        className="flex items-center justify-between cursor-pointer py-1 px-1.5 rounded-lg hover:bg-background transition-colors group"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+                              isChecked
+                                ? 'bg-emerald-700 border-emerald-700'
+                                : 'border-border group-hover:border-emerald-400 bg-background'
+                            }`}
+                          >
+                            {isChecked && <Check className="w-3 h-3 text-white stroke-[3]" />}
+                          </div>
+                          <span
+                            className={`text-sm ${
+                              isChecked
+                                ? 'font-medium text-text-primary'
+                                : 'text-text-secondary group-hover:text-text-primary'
+                            }`}
+                          >
+                            {brand}
+                          </span>
                         </div>
-                        <span className={`text-sm ${isChecked ? 'font-medium text-text-primary' : 'text-text-secondary group-hover:text-text-primary'}`}>
-                          {brand}
-                        </span>
-                      </div>
-                      <span className="text-[11px] text-text-secondary">{count}</span>
-                    </label>
-                  );
-                })}
-              </div>
+                        <span className="text-[11px] text-text-secondary">{count}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-text-secondary">Brands appear as products are tracked.</p>
+              )}
             </div>
-            
+
             {/* Store Filter */}
             <div>
               <div className="flex items-center justify-between mb-3">
@@ -249,17 +459,27 @@ export default function SearchResults() {
                 {availableStores.map((store) => {
                   const isChecked = selectedStores.includes(store);
                   return (
-                    <label 
-                      key={store} 
+                    <label
+                      key={store}
                       onClick={() => handleStoreToggle(store)}
                       className="flex items-center gap-2.5 cursor-pointer py-1 px-1.5 rounded-lg hover:bg-background transition-colors group"
                     >
-                      <div className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                        isChecked ? 'bg-primary border-primary' : 'border-border group-hover:border-primary/50 bg-background'
-                      }`}>
+                      <div
+                        className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+                          isChecked
+                            ? 'bg-emerald-700 border-emerald-700'
+                            : 'border-border group-hover:border-emerald-400 bg-background'
+                        }`}
+                      >
                         {isChecked && <Check className="w-3 h-3 text-white stroke-[3]" />}
                       </div>
-                      <span className={`text-sm ${isChecked ? 'font-medium text-text-primary' : 'text-text-secondary group-hover:text-text-primary'}`}>
+                      <span
+                        className={`text-sm ${
+                          isChecked
+                            ? 'font-medium text-text-primary'
+                            : 'text-text-secondary group-hover:text-text-primary'
+                        }`}
+                      >
                         {store}
                       </span>
                     </label>
@@ -267,7 +487,6 @@ export default function SearchResults() {
                 })}
               </div>
             </div>
-
           </div>
         </aside>
 
@@ -277,56 +496,75 @@ export default function SearchResults() {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 bg-surface border border-border rounded-2xl p-4 sm:p-5 shadow-sm">
             <div>
               <h1 className="text-2xl font-bold text-text-primary mb-1">
-                {queryParam 
+                {queryParam
                   ? `Search results for "${queryParam}"`
-                  : currentCategoryObj 
-                    ? currentCategoryObj.name 
-                    : 'All Products'}
+                  : currentCategoryObj
+                    ? currentCategoryObj.name
+                    : 'All Tracked Products'}
               </h1>
               <p className="text-sm text-text-secondary">
-                Showing {filteredProducts.length === 0 ? 0 : (currentPage - 1) * ITEMS_PER_PAGE + 1} - {Math.min(currentPage * ITEMS_PER_PAGE, filteredProducts.length)} of {filteredProducts.length} items
+                Showing {totalItems === 0 ? 0 : (currentPage - 1) * ITEMS_PER_PAGE + 1} -{' '}
+                {Math.min(currentPage * ITEMS_PER_PAGE, totalItems)} of {totalItems} items
                 {currentCategoryObj && ` in ${currentCategoryObj.name}`}
               </p>
             </div>
-            
-            <div className="flex items-center gap-3">
-              <span className="text-sm text-text-secondary whitespace-nowrap">Sort by:</span>
-              <select 
-                value={sortBy}
-                onChange={(e) => {
-                  setSortBy(e.target.value as any);
-                  setCurrentPage(1);
-                }}
-                className="bg-background border border-border rounded-xl px-3 py-2 text-sm text-text-primary focus:border-primary focus:ring-1 focus:ring-primary outline-none cursor-pointer shadow-sm transition-all"
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => triggerDiscover()}
+                disabled={isDiscovering}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
               >
-                <option value="relevance">Featured & Popular</option>
-                <option value="price-asc">Price: Low to High</option>
-                <option value="price-desc">Price: High to Low</option>
-                <option value="drop-desc">Biggest Price Drop</option>
-                <option value="rating-desc">Highest Rated</option>
-              </select>
+                <RefreshCw className={`w-3.5 h-3.5 ${isDiscovering ? 'animate-spin' : ''}`} />
+                <span>{isDiscovering ? 'Searching Stores...' : 'Fetch Live Store Results'}</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-text-secondary whitespace-nowrap">Sort by:</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => {
+                    setSortBy(e.target.value as typeof sortBy);
+                    setCurrentPage(1);
+                  }}
+                  className="bg-background border border-border rounded-xl px-3 py-2 text-sm text-text-primary focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none cursor-pointer shadow-sm transition-all"
+                >
+                  <option value="relevance">Featured &amp; Popular</option>
+                  <option value="price-asc">Price: Low to High</option>
+                  <option value="price-desc">Price: High to Low</option>
+                  <option value="drop-desc">Biggest Price Drop</option>
+                  <option value="popular">Most Tracked</option>
+                </select>
+              </div>
             </div>
           </div>
 
+          {discoverNotices.length > 0 && (
+            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+              {discoverNotices[0]}
+            </div>
+          )}
+
           {/* Active Filter Pills */}
-          {(selectedBrands.length > 0 || selectedStores.length > 0 || minPrice || maxPrice || hasPriceDropOnly) && (
+          {hasActiveFilters && (
             <div className="flex flex-wrap items-center gap-2 mb-6">
               <span className="text-xs text-text-secondary font-medium mr-1">Active filters:</span>
-              {selectedBrands.map(b => (
+              {selectedBrands.map((b) => (
                 <button
                   key={b}
                   onClick={() => handleBrandToggle(b)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors"
                 >
                   <span>{b}</span>
                   <X className="w-3 h-3" />
                 </button>
               ))}
-              {selectedStores.map(s => (
+              {selectedStores.map((s) => (
                 <button
                   key={s}
                   onClick={() => handleStoreToggle(s)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary/10 text-primary text-xs font-semibold hover:bg-primary/20 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 text-xs font-semibold hover:bg-emerald-100 transition-colors"
                 >
                   <span>{s}</span>
                   <X className="w-3 h-3" />
@@ -343,16 +581,21 @@ export default function SearchResults() {
               )}
               {(minPrice || maxPrice) && (
                 <button
-                  onClick={() => { setMinPrice(''); setMaxPrice(''); }}
+                  onClick={() => {
+                    setMinPrice('');
+                    setMaxPrice('');
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-background border border-border text-text-secondary text-xs font-semibold hover:text-text-primary transition-colors"
                 >
-                  <span>₹{minPrice || 0} - ₹{maxPrice || '∞'}</span>
+                  <span>
+                    ₹{minPrice || 0} - ₹{maxPrice || '∞'}
+                  </span>
                   <X className="w-3 h-3" />
                 </button>
               )}
               <button
                 onClick={clearAllFilters}
-                className="text-xs text-primary font-medium hover:underline ml-2"
+                className="text-xs text-emerald-700 font-medium hover:underline ml-2"
               >
                 Reset all
               </button>
@@ -360,11 +603,23 @@ export default function SearchResults() {
           )}
 
           {/* Product Grid */}
-          {paginatedProducts.length > 0 ? (
+          {isLoading || isDiscovering ? (
+            <div className="bg-surface border border-border rounded-2xl p-12 text-center flex flex-col items-center">
+              <Loader2 className="w-10 h-10 text-emerald-700 animate-spin mb-4" />
+              <h3 className="text-base font-semibold text-text-primary mb-1">
+                {isDiscovering
+                  ? 'Searching live stores (Amazon, Flipkart, Croma, Reliance Digital)...'
+                  : 'Loading tracked products...'}
+              </h3>
+              <p className="text-xs text-text-secondary">
+                Extracting live prices and matching across stores.
+              </p>
+            </div>
+          ) : products.length > 0 ? (
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8">
-                {paginatedProducts.map(p => (
-                  <ProductCard key={p.id} {...p} />
+                {products.map((p) => (
+                  <ProductCard key={p.id} product={p} isWishlisted={wishlistIds.has(p.id)} />
                 ))}
               </div>
 
@@ -374,18 +629,17 @@ export default function SearchResults() {
                   <button
                     disabled={currentPage === 1}
                     onClick={() => {
-                      setCurrentPage(p => Math.max(1, p - 1));
+                      setCurrentPage((p) => Math.max(1, p - 1));
                       window.scrollTo({ top: 120, behavior: 'smooth' });
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-surface border border-border rounded-xl text-sm font-medium text-text-primary hover:border-primary/40 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-surface border border-border rounded-xl text-sm font-medium text-text-primary hover:border-emerald-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
                   >
                     <ChevronLeft className="w-4 h-4" />
                     <span>Previous</span>
                   </button>
 
                   <div className="flex items-center gap-1.5">
-                    {Array.from({ length: totalPages }, (_, i) => i + 1).map(page => {
-                      // show first, last, and around current
+                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => {
                       if (
                         page === 1 ||
                         page === totalPages ||
@@ -400,8 +654,8 @@ export default function SearchResults() {
                             }}
                             className={`w-10 h-10 rounded-xl text-sm font-semibold transition-all ${
                               currentPage === page
-                                ? 'bg-primary text-white shadow-sm'
-                                : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-primary/40'
+                                ? 'bg-emerald-700 text-white shadow-sm'
+                                : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
                             }`}
                           >
                             {page}
@@ -409,7 +663,11 @@ export default function SearchResults() {
                         );
                       }
                       if (page === currentPage - 2 || page === currentPage + 2) {
-                        return <span key={page} className="px-1 text-text-secondary">...</span>;
+                        return (
+                          <span key={page} className="px-1 text-text-secondary">
+                            ...
+                          </span>
+                        );
                       }
                       return null;
                     })}
@@ -418,10 +676,10 @@ export default function SearchResults() {
                   <button
                     disabled={currentPage === totalPages}
                     onClick={() => {
-                      setCurrentPage(p => Math.min(totalPages, p + 1));
+                      setCurrentPage((p) => Math.min(totalPages, p + 1));
                       window.scrollTo({ top: 120, behavior: 'smooth' });
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-surface border border-border rounded-xl text-sm font-medium text-text-primary hover:border-primary/40 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-surface border border-border rounded-xl text-sm font-medium text-text-primary hover:border-emerald-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
                   >
                     <span>Next</span>
                     <ChevronRight className="w-4 h-4" />
@@ -432,19 +690,34 @@ export default function SearchResults() {
           ) : (
             <div className="bg-surface border border-border rounded-2xl p-12 text-center flex flex-col items-center">
               <SlidersHorizontal className="w-12 h-12 text-text-secondary/40 mb-4" />
-              <h3 className="text-lg font-bold text-text-primary mb-2">No matching products found</h3>
+              <h3 className="text-lg font-bold text-text-primary mb-2">
+                No tracked products found here yet
+              </h3>
               <p className="text-sm text-text-secondary max-w-md mb-6">
-                We couldn't find any products matching your current combination of filters. Try broadening your criteria or reset the filters.
+                {hasActiveFilters
+                  ? 'Try clearing your active filters, or paste any direct product URL above to track it.'
+                  : 'Paste any Amazon, Flipkart, Croma, or Reliance Digital product URL above to track live prices, or search live stores below.'}
               </p>
-              <button
-                onClick={clearAllFilters}
-                className="px-6 py-2.5 bg-primary text-white font-semibold rounded-xl text-sm hover:bg-primary/90 transition-all shadow-sm cursor-pointer"
-              >
-                Clear all filters
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {hasActiveFilters && (
+                  <button
+                    onClick={clearAllFilters}
+                    className="px-6 py-2.5 bg-primary text-white font-semibold rounded-xl text-sm hover:bg-primary/90 transition-all shadow-sm cursor-pointer"
+                  >
+                    Clear all filters
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => triggerDiscover()}
+                  className="inline-flex items-center gap-2 px-6 py-2.5 bg-emerald-700 text-white font-semibold rounded-xl text-sm hover:bg-emerald-800 transition-all shadow-sm cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Search Live Stores</span>
+                </button>
+              </div>
             </div>
           )}
-
         </div>
       </div>
     </div>
