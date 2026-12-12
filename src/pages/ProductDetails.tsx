@@ -17,70 +17,47 @@ import {
   Plus,
 } from 'lucide-react';
 import BuyVerdictMeter from '../components/BuyVerdictMeter';
+import DealIntelligenceSection from '../components/DealIntelligenceSection';
+import LogoBadge from '../components/LogoBadge';
 import PriceChart from '../components/PriceChart';
+import ProductImage from '../components/ProductImage';
 import MarketplaceTable from '../components/MarketplaceTable';
 import PriceAlertModal from '../components/PriceAlertModal';
 import { useAuth } from '../contexts/AuthContext';
-import { getProductById, type Product as LegacyProduct } from '../data/products';
+import { getBrandLogo, getStoreLogo } from '../lib/logos';
+import { getPriceHistoryReadiness } from '../lib/priceHistory';
 import {
   attachStoreListing,
   compareProductAcrossStores,
+  enrichProductSpecs,
   extractApiError,
+  fetchAlerts,
   fetchProductByIdOrSlug,
   fetchWishlist,
   refreshProductPrices,
   toggleWishlist,
 } from '../lib/api';
-import type { TrackedProduct } from '../types/trackedProduct';
 
-function mapLegacyProduct(legacy: LegacyProduct): TrackedProduct {
-  return {
-    id: legacy.id,
-    slug: legacy.id,
-    title: legacy.name,
-    normalizedName: `${legacy.brand} ${legacy.name}`.toLowerCase(),
-    brand: legacy.brand,
-    category: legacy.category,
-    image: legacy.image,
-    images: legacy.images,
-    specs: Object.fromEntries(legacy.specs.map((s, idx) => [`Highlight ${idx + 1}`, s])),
-    listings: legacy.stores.map((s) => ({
-      store: s.store,
-      url: s.link,
-      canonicalUrl: s.link,
-      price: s.price,
-      currency: 'INR',
-      inStock: s.available,
-      seller: s.seller,
-      shipping: s.shipping,
-      lastCheckedAt: null,
-    })),
-    lowestPrice: legacy.historicalLow,
-    highestPrice: legacy.historicalHigh,
-    avgPrice90D: legacy.avgPrice90D,
-    currentBestPrice: legacy.currentPrice,
-    currentBestStore: legacy.stores.find((s) => s.best)?.store || legacy.stores[0]?.store || '',
-    priceDropPercentage: legacy.priceDropPercentage || 0,
-    priceHistory: [],
-    addedBy: '',
-    trackCount: legacy.reviews,
-    createdAt: null,
-    updatedAt: null,
-    isLegacyDemo: true,
-  };
+function formatShortObsDate(iso?: string | null) {
+  if (!iso) return 'Today';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return 'Recently';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(ts);
 }
 
-async function fetchProductWithLegacyFallback(idOrSlug: string): Promise<TrackedProduct> {
-  try {
-    return await fetchProductByIdOrSlug(idOrSlug);
-  } catch (err) {
-    const info = extractApiError(err);
-    if (info.status === 404) {
-      const legacy = getProductById(idOrSlug);
-      if (legacy) return mapLegacyProduct(legacy);
-    }
-    throw err;
-  }
+function formatCheckedAgo(iso?: string | null) {
+  if (!iso) return 'Recently';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return 'Recently';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return formatShortObsDate(iso);
 }
 
 export default function ProductDetails() {
@@ -91,7 +68,6 @@ export default function ProductDetails() {
   const { user } = useAuth();
 
   const [activeImage, setActiveImage] = useState(0);
-  const [imgError, setImgError] = useState(false);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
   const [showAddListing, setShowAddListing] = useState(false);
   const [listingUrl, setListingUrl] = useState('');
@@ -101,6 +77,7 @@ export default function ProductDetails() {
   );
 
   const autoCompareRanRef = useRef<string>('');
+  const autoEnrichRanRef = useRef<string>('');
 
   const {
     data: product,
@@ -108,7 +85,7 @@ export default function ProductDetails() {
     isError,
   } = useQuery({
     queryKey: ['product', id],
-    queryFn: () => fetchProductWithLegacyFallback(id!),
+    queryFn: () => fetchProductByIdOrSlug(id!),
     enabled: Boolean(id),
   });
 
@@ -116,6 +93,12 @@ export default function ProductDetails() {
     queryKey: ['wishlist'],
     queryFn: fetchWishlist,
     enabled: Boolean(user),
+  });
+
+  const { data: alerts = [] } = useQuery({
+    queryKey: ['alerts'],
+    queryFn: fetchAlerts,
+    enabled: Boolean(user && product?.id),
   });
 
   const isWishlisted = Boolean(product && wishlist.some((w) => w.productId === product.id));
@@ -199,7 +182,7 @@ export default function ProductDetails() {
   const compareMutate = compareMutation.mutate;
 
   useEffect(() => {
-    if (!autoCompareFlag || !product || product.isLegacyDemo) return;
+    if (!autoCompareFlag || !product) return;
     if (product.listings.length !== 1) return;
     if (autoCompareRanRef.current === product.id) return;
 
@@ -209,6 +192,24 @@ export default function ProductDetails() {
     setSearchParams(next, { replace: true });
     compareMutate(product.id);
   }, [autoCompareFlag, product, searchParams, setSearchParams, compareMutate]);
+
+  useEffect(() => {
+    if (!product?.id) return;
+    if (autoEnrichRanRef.current === product.id) return;
+    const specCount = Object.keys(product.specs || {}).length;
+    if (product.specsUpdatedAt || (specCount >= 3 && Number(product.mrp || 0) > 0)) return;
+
+    autoEnrichRanRef.current = product.id;
+    enrichProductSpecs(product.id)
+      .then((enriched) => {
+        if (enriched) {
+          queryClient.setQueryData(['product', id], enriched);
+        }
+      })
+      .catch(() => {
+        // Non-blocking background spec/MRP enrichment
+      });
+  }, [product?.id, product?.specsUpdatedAt, product?.specs, product?.mrp, id, queryClient]);
 
   if (isLoading) {
     return (
@@ -241,12 +242,61 @@ export default function ProductDetails() {
   }
 
   const formatPrice = (price: number) => `₹${Number(price || 0).toLocaleString('en-IN')}`;
-  const priceDrop = product.avgPrice90D - product.currentBestPrice;
+  const historyReadiness = getPriceHistoryReadiness(product.priceHistory || []);
+  const userTargetPrice = alerts.find((alert) => alert.productId === product.id && alert.isActive)?.targetPrice;
+  const hasRecordedAverage = historyReadiness.hasMultipleDays && product.avgPrice90D > 0;
+  const averageLabel = historyReadiness.coversNinetyDays ? '90-day average' : 'tracked average';
+  const priceDrop = hasRecordedAverage ? product.avgPrice90D - product.currentBestPrice : 0;
   const images = product.images?.length ? product.images : product.image ? [product.image] : [];
   const bestOffer =
     product.listings.find((l) => l.inStock && l.price === product.currentBestPrice) ||
     product.listings[0];
   const specEntries = Object.entries(product.specs || {});
+
+  const validHistoryPts = (product.priceHistory || []).filter(
+    (pt) => Number(pt.price) > 0 && pt.recordedAt
+  );
+  const inStockListingPrices = product.listings
+    .filter((l) => l.inStock && Number(l.price) > 0)
+    .map((l) => Number(l.price));
+  const liveListingsAvg = inStockListingPrices.length
+    ? Math.round(inStockListingPrices.reduce((s, p) => s + p, 0) / inStockListingPrices.length)
+    : 0;
+  const lowObs = validHistoryPts.reduce<(typeof validHistoryPts)[number] | null>(
+    (min, pt) => (!min || Number(pt.price) < Number(min.price) ? pt : min),
+    null
+  );
+  const highObs = validHistoryPts.reduce<(typeof validHistoryPts)[number] | null>(
+    (max, pt) => (!max || Number(pt.price) > Number(max.price) ? pt : max),
+    null
+  );
+
+  const displayAvgPrice = hasRecordedAverage
+    ? product.avgPrice90D
+    : inStockListingPrices.length >= 2
+      ? liveListingsAvg
+      : product.currentBestPrice;
+  const displayLowPrice =
+    product.lowestPrice > 0
+      ? product.lowestPrice
+      : Number(lowObs?.price || 0) || product.currentBestPrice;
+  const displayHighPrice =
+    product.highestPrice > 0
+      ? product.highestPrice
+      : Math.max(
+          Number(highObs?.price || 0),
+          ...inStockListingPrices,
+          product.currentBestPrice
+        );
+  const lowSavingsPct =
+    displayHighPrice > displayLowPrice
+      ? Math.round(((displayHighPrice - displayLowPrice) / displayHighPrice) * 100)
+      : 0;
+  const isAtLowest = displayLowPrice > 0 && product.currentBestPrice <= displayLowPrice;
+  const bestStoreName = product.currentBestStore || bestOffer?.store || 'Online Store';
+  const checkedAgoLabel = formatCheckedAgo(bestOffer?.lastCheckedAt || product.updatedAt);
+  const lowObsDate = formatShortObsDate(lowObs?.recordedAt || bestOffer?.lastCheckedAt || product.createdAt);
+  const highObsDate = formatShortObsDate(highObs?.recordedAt || bestOffer?.lastCheckedAt || product.updatedAt);
 
   const handleAttachListing = (e: React.FormEvent) => {
     e.preventDefault();
@@ -314,19 +364,18 @@ export default function ProductDetails() {
                   type="button"
                   onClick={() => {
                     setActiveImage(idx);
-                    setImgError(false);
                   }}
-                  className={`flex-shrink-0 w-16 sm:w-full aspect-square bg-surface border rounded-xl overflow-hidden p-2 transition-all cursor-pointer ${
+                  className={`flex-shrink-0 w-16 sm:w-full aspect-square bg-surface border rounded-xl overflow-hidden p-2 transition-all cursor-pointer flex items-center justify-center ${
                     activeImage === idx
                       ? 'border-primary ring-1 ring-primary/50 shadow-sm'
                       : 'border-border hover:border-primary/50'
                   }`}
                 >
-                  <img
+                  <ProductImage
                     src={img}
                     alt={`Thumbnail ${idx + 1}`}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-contain mix-blend-multiply"
+                    iconClassName="w-5 h-5 text-text-secondary/40"
                   />
                 </button>
               ))}
@@ -334,20 +383,14 @@ export default function ProductDetails() {
           )}
 
           <div className="flex-1 bg-surface border border-border rounded-2xl p-8 flex items-center justify-center relative bg-background/50">
-            {images[activeImage] && !imgError ? (
-              <img
-                src={images[activeImage]}
-                alt={product.title}
-                onError={() => setImgError(true)}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain mix-blend-multiply max-h-[420px]"
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center text-text-secondary">
-                <Package className="w-20 h-20 text-primary/30 mb-2 stroke-[1.5]" />
-                <span className="text-sm font-semibold">{product.brand || product.category}</span>
-              </div>
-            )}
+            <ProductImage
+              src={images[activeImage]}
+              alt={product.title}
+              fallbackLabel={product.brand || product.category}
+              className="w-full h-full object-contain mix-blend-multiply max-h-[420px]"
+              iconClassName="w-20 h-20 text-primary/30 mb-2 stroke-[1.5]"
+              labelClassName="text-sm font-semibold text-text-secondary"
+            />
           </div>
         </div>
 
@@ -358,8 +401,14 @@ export default function ProductDetails() {
               <div className="flex items-center gap-2">
                 {product.brand && (
                   <>
-                    <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider">
-                      {product.brand}
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-text-secondary uppercase tracking-wider">
+                      <LogoBadge
+                        src={getBrandLogo(product.brand)}
+                        alt={product.brand}
+                        size="sm"
+                        showFallbackIcon={false}
+                      />
+                      <span>{product.brand}</span>
                     </span>
                     <span className="text-xs text-border">•</span>
                   </>
@@ -372,27 +421,25 @@ export default function ProductDetails() {
                 </Link>
               </div>
 
-              {!product.isLegacyDemo && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    user
-                      ? wishlistMutation.mutate()
-                      : navigate('/login', {
-                          state: { notice: 'Sign in to save products to your wishlist.' },
-                        })
-                  }
-                  disabled={wishlistMutation.isPending}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                    isWishlisted
-                      ? 'border-danger/30 bg-danger/10 text-danger'
-                      : 'border-border bg-surface text-text-secondary hover:text-danger'
-                  }`}
-                >
-                  <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-danger' : ''}`} />
-                  <span>{isWishlisted ? 'Wishlisted' : 'Save'}</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  user
+                    ? wishlistMutation.mutate()
+                    : navigate('/login', {
+                        state: { notice: 'Sign in to save products to your wishlist.' },
+                      })
+                }
+                disabled={wishlistMutation.isPending}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  isWishlisted
+                    ? 'border-danger/30 bg-danger/10 text-danger'
+                    : 'border-border bg-surface text-text-secondary hover:text-danger'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-danger' : ''}`} />
+                <span>{isWishlisted ? 'Wishlisted' : 'Save'}</span>
+              </button>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold text-text-primary mb-3 leading-tight">
@@ -407,6 +454,13 @@ export default function ProductDetails() {
               <span className="text-xs bg-surface border border-border px-2.5 py-1 rounded-md text-text-secondary">
                 Tracked {product.trackCount || 1} {product.trackCount === 1 ? 'time' : 'times'}
               </span>
+              <Link
+                to={`/compare?ids=${encodeURIComponent(product.slug || product.id)}`}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md hover:bg-emerald-100 transition-colors"
+              >
+                <GitCompareArrows className="w-3.5 h-3.5" />
+                <span>Side-by-Side Compare</span>
+              </Link>
               {lastRefreshedLabel && (
                 <span className="text-xs text-emerald-700 font-medium">{lastRefreshedLabel}</span>
               )}
@@ -434,14 +488,19 @@ export default function ProductDetails() {
 
           {/* Current Best Price Card */}
           <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm mb-6 relative overflow-hidden">
-            <div className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
-              Current Best Price ({product.currentBestStore || bestOffer?.store || 'Store'})
+            <div className="flex items-center gap-2 text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
+              <LogoBadge
+                src={getStoreLogo(product.currentBestStore || bestOffer?.store, bestOffer?.url)}
+                alt={product.currentBestStore || bestOffer?.store || 'Store'}
+                size="sm"
+              />
+              <span>Current Best Price ({product.currentBestStore || bestOffer?.store || 'Store'})</span>
             </div>
             <div className="flex items-baseline gap-3 mb-2">
               <span className="text-4xl sm:text-5xl font-bold text-text-primary tracking-tight">
                 {formatPrice(product.currentBestPrice)}
               </span>
-              {product.avgPrice90D > product.currentBestPrice && (
+              {hasRecordedAverage && product.avgPrice90D > product.currentBestPrice && (
                 <span className="text-base text-text-secondary line-through">
                   {formatPrice(product.avgPrice90D)}
                 </span>
@@ -452,7 +511,7 @@ export default function ProductDetails() {
               <div className="flex items-center gap-2 mb-5">
                 <span className="flex items-center gap-1 text-sm font-bold text-success bg-success/10 px-2 py-1 rounded-md">
                   <TrendingDown className="w-4 h-4 stroke-[3]" />
-                  {formatPrice(priceDrop)} below 90-day average
+                  {formatPrice(priceDrop)} below {averageLabel}
                   {product.priceDropPercentage > 0 && ` (${product.priceDropPercentage}% off)`}
                 </span>
               </div>
@@ -464,6 +523,7 @@ export default function ProductDetails() {
               lowestPrice={product.lowestPrice}
               highestPrice={product.highestPrice}
               avgPrice90D={product.avgPrice90D}
+              priceHistory={product.priceHistory}
             />
 
             <div className="flex flex-col sm:flex-row gap-3 mb-3">
@@ -480,120 +540,182 @@ export default function ProductDetails() {
                   <ExternalLink className="w-4 h-4" />
                 </a>
               )}
-              {!product.isLegacyDemo && (
-                <button
-                  type="button"
-                  onClick={() => setIsAlertModalOpen(true)}
-                  className="flex-1 bg-primary/10 text-primary font-semibold py-3.5 px-6 rounded-xl hover:bg-primary/20 transition-colors flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Bell className="w-4 h-4" /> Set Price Alert
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setIsAlertModalOpen(true)}
+                className="flex-1 bg-emerald-50 text-emerald-700 font-semibold py-3.5 px-6 rounded-xl hover:bg-emerald-100 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Bell className="w-4 h-4" /> Set Price Alert
+              </button>
             </div>
 
-            {!product.isLegacyDemo && (
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => compareMutation.mutate(product.id)}
-                  disabled={compareMutation.isPending}
-                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors disabled:opacity-60 cursor-pointer"
-                >
-                  <GitCompareArrows
-                    className={`w-4 h-4 text-emerald-700 ${
-                      compareMutation.isPending ? 'animate-pulse' : ''
-                    }`}
-                  />
-                  <span>
-                    {compareMutation.isPending
-                      ? 'Searching Other Stores...'
-                      : 'Compare Across Stores'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => refreshMutation.mutate()}
-                  disabled={refreshMutation.isPending}
-                  className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors disabled:opacity-60 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-4 h-4 text-emerald-700 ${
-                      refreshMutation.isPending ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <span>
-                    {refreshMutation.isPending ? 'Refreshing Prices...' : 'Refresh Live Prices'}
-                  </span>
-                </button>
-              </div>
-            )}
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => compareMutation.mutate(product.id)}
+                disabled={compareMutation.isPending}
+                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <GitCompareArrows
+                  className={`w-4 h-4 text-emerald-700 ${
+                    compareMutation.isPending ? 'animate-pulse' : ''
+                  }`}
+                />
+                <span>
+                  {compareMutation.isPending
+                    ? 'Searching Other Stores...'
+                    : 'Compare Across Stores'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => refreshMutation.mutate()}
+                disabled={refreshMutation.isPending}
+                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 text-emerald-700 ${
+                    refreshMutation.isPending ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>
+                  {refreshMutation.isPending ? 'Refreshing Prices...' : 'Refresh Live Prices'}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-6 py-4 border-t border-border mt-auto">
             <div className="flex items-center gap-2 text-sm text-text-secondary">
-              <ShieldCheck className="w-5 h-5 text-success" /> Verified Store Links &amp; Live Price Tracking
+              <ShieldCheck className="w-5 h-5 text-success" /> Retailer listings &amp; scheduled price checks
             </div>
           </div>
         </div>
       </div>
 
-      {!product.isLegacyDemo && (
-        <PriceAlertModal
-          isOpen={isAlertModalOpen}
-          onClose={() => setIsAlertModalOpen(false)}
-          productId={product.id}
-          productName={product.title}
-          currentPrice={product.currentBestPrice}
-          lowestPrice={product.lowestPrice}
-        />
-      )}
+      <PriceAlertModal
+        isOpen={isAlertModalOpen}
+        onClose={() => setIsAlertModalOpen(false)}
+        productId={product.id}
+        productName={product.title}
+        currentPrice={product.currentBestPrice}
+        lowestPrice={product.lowestPrice}
+      />
 
       {/* Price Intelligence Section */}
       <section className="pt-4">
         <h2 className="text-2xl font-bold text-text-primary mb-6">Price Intelligence &amp; History</h2>
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-4 grid grid-cols-2 gap-4 h-fit">
-            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm">
-              <div className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
-                Current Best
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-4 space-y-3.5">
+            <div className="grid grid-cols-2 gap-3.5">
+              {/* Current Best */}
+              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
+                  Current Best
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-2xl font-bold text-text-primary">
+                    {formatPrice(product.currentBestPrice)}
+                  </span>
+                  {isAtLowest ? (
+                    <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white">
+                      Lowest Price
+                    </span>
+                  ) : priceDrop > 0 ? (
+                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      Best Deal
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
+                  {bestStoreName} • Checked {checkedAgoLabel}
+                </p>
               </div>
-              <div className="text-2xl font-bold text-text-primary">
-                {formatPrice(product.currentBestPrice)}
+
+              {/* 90-Day / Tracked Average */}
+              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
+                  {historyReadiness.coversNinetyDays || !historyReadiness.hasMultipleDays
+                    ? '90-Day Average'
+                    : 'Tracked Average'}
+                </div>
+                <div className="text-2xl font-bold text-text-primary">
+                  {displayAvgPrice > 0 ? formatPrice(displayAvgPrice) : '—'}
+                </div>
+                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
+                  {historyReadiness.hasMultipleDays
+                    ? 'Typical retail price across stores'
+                    : inStockListingPrices.length >= 2
+                      ? `Live avg across ${inStockListingPrices.length} stores`
+                      : 'Day 1 baseline • checks every 6h'}
+                </p>
+              </div>
+
+              {/* Historical Low */}
+              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
+                  Historical Low
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-2xl font-bold text-text-primary">
+                    {displayLowPrice > 0 ? formatPrice(displayLowPrice) : '—'}
+                  </span>
+                  {lowSavingsPct > 0 && (
+                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                      Saved {lowSavingsPct}%
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
+                  {lowObsDate} • {historyReadiness.hasMultipleDays ? 'Lowest recorded' : 'Initial tracking'}
+                </p>
+              </div>
+
+              {/* Historical High */}
+              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
+                  Historical High
+                </div>
+                <div className="text-2xl font-bold text-text-primary">
+                  {displayHighPrice > 0 ? formatPrice(displayHighPrice) : '—'}
+                </div>
+                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
+                  {highObsDate} • {historyReadiness.hasMultipleDays ? 'Peak recorded' : 'Current peak'}
+                </p>
               </div>
             </div>
-            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm">
-              <div className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
-                90-Day Avg
-              </div>
-              <div className="text-2xl font-bold text-text-primary">
-                {formatPrice(product.avgPrice90D)}
-              </div>
-            </div>
-            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm">
-              <div className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
-                Historical Low
-              </div>
-              <div className="text-2xl font-bold text-success">{formatPrice(product.lowestPrice)}</div>
-            </div>
-            <div className="bg-surface border border-border rounded-xl p-5 shadow-sm">
-              <div className="text-xs font-semibold text-text-secondary uppercase tracking-wider mb-2">
-                Historical High
-              </div>
-              <div className="text-2xl font-bold text-text-secondary">
-                {formatPrice(product.highestPrice)}
-              </div>
-            </div>
+
+            <BuyVerdictMeter
+              variant="compact"
+              currentBestPrice={product.currentBestPrice}
+              lowestPrice={product.lowestPrice}
+              highestPrice={product.highestPrice}
+              avgPrice90D={product.avgPrice90D}
+              priceHistory={product.priceHistory}
+            />
           </div>
 
-          <div className="lg:col-span-8 bg-surface border border-border rounded-2xl p-6 shadow-sm">
+          <div className="lg:col-span-8 bg-surface border border-border rounded-2xl p-5 sm:p-6 shadow-sm">
             <PriceChart
               priceHistory={product.priceHistory}
-              currentPrice={product.currentBestPrice}
+              listings={product.listings}
+              currentBestPrice={product.currentBestPrice}
+              currentBestStore={bestStoreName}
               avgPrice90D={product.avgPrice90D}
+              lowestPrice={product.lowestPrice}
+              userTargetPrice={userTargetPrice}
+              onSetPriceAlert={() => setIsAlertModalOpen(true)}
             />
           </div>
         </div>
       </section>
+
+      {/* Deal Intelligence & Bank Savings */}
+      <DealIntelligenceSection
+        key={product.id}
+        product={product}
+        bestOffer={bestOffer}
+      />
 
       {/* Marketplace Comparison */}
       <section className="pt-4">
@@ -605,8 +727,7 @@ export default function ProductDetails() {
               {product.listings.length === 1 ? 'store listing' : 'store listings'}
             </p>
           </div>
-          {!product.isLegacyDemo && (
-            <button
+          <button
               type="button"
               onClick={() => setShowAddListing((s) => !s)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-border bg-surface hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors self-start sm:self-auto cursor-pointer"
@@ -614,13 +735,12 @@ export default function ProductDetails() {
               <Plus className="w-4 h-4 text-emerald-700" />
               <span>Add Store Link</span>
             </button>
-          )}
         </div>
 
         <MarketplaceTable stores={product.listings} bestPrice={product.currentBestPrice} />
 
         {/* Community / Manual Store Listing Attachment */}
-        {!product.isLegacyDemo && showAddListing && (
+        {showAddListing && (
           <form
             onSubmit={handleAttachListing}
             className="mt-5 bg-surface border border-border rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-3"

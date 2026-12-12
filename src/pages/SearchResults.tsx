@@ -7,35 +7,46 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  Link2,
   Loader2,
-  Sparkles,
   RefreshCw,
+  ExternalLink,
+  Star,
+  GitCompareArrows,
 } from 'lucide-react';
+import LogoBadge from '../components/LogoBadge';
 import ProductCard from '../components/ProductCard';
+import ProductImage from '../components/ProductImage';
+import { getStoreLogo } from '../lib/logos';
 import { CATEGORIES } from '../data/categories';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  filterAndPaginateProducts,
+  getCatalogStats,
+} from '../lib/catalogUtils';
+import {
   discoverLiveProducts,
   extractApiError,
+  fetchLiveSearch,
   fetchProducts,
   fetchProductStats,
   fetchWishlist,
+  trackFromSearch,
   trackProductUrl,
 } from '../lib/api';
+import type { LiveSearchResult } from '../types/trackedProduct';
+
+const CATEGORY_LIVE_QUERIES: Record<string, string> = {
+  smartphones: 'iPhone 15 Samsung Galaxy S24 OnePlus 5G',
+  laptops: 'MacBook Air HP Pavilion ASUS Vivobook laptop',
+  headphones: 'Sony Bose JBL wireless headphones',
+  smartwatches: 'Apple Watch Samsung Galaxy Watch smartwatch',
+  monitors: 'LG Dell BenQ 27 inch monitor',
+  gaming: 'PlayStation 5 Nintendo Switch gaming',
+  cameras: 'Sony Canon Fujifilm mirrorless camera',
+  accessories: 'Anker power bank Samsung T7 SSD fast charger',
+};
 
 const ITEMS_PER_PAGE = 20;
-const DEFAULT_STORES = [
-  'Amazon',
-  'Flipkart',
-  'Croma',
-  'Reliance Digital',
-  'Myntra',
-  'Tata Cliq',
-  'JioMart',
-  'Vijay Sales',
-];
-
 export default function SearchResults() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -46,8 +57,8 @@ export default function SearchResults() {
   const categoryParam = searchParams.get('category') || 'all';
   const trackUrlParam = searchParams.get('trackUrl') || '';
 
-  const [urlInput, setUrlInput] = useState('');
-  const [trackError, setTrackError] = useState('');
+  const [liveTrackError, setLiveTrackError] = useState('');
+  const [trackingLiveId, setTrackingLiveId] = useState<string | null>(null);
   const [discoverNotices, setDiscoverNotices] = useState<string[]>([]);
 
   const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
@@ -62,6 +73,9 @@ export default function SearchResults() {
 
   const autoDiscoveredKeysRef = useRef<Set<string>>(new Set());
   const trackedParamRef = useRef<string>('');
+  const categoryScrollerRef = useRef<HTMLDivElement>(null);
+  const [canScrollCategoriesLeft, setCanScrollCategoriesLeft] = useState(false);
+  const [canScrollCategoriesRight, setCanScrollCategoriesRight] = useState(false);
 
   // Reset filters when query/category changes
   useEffect(() => {
@@ -72,7 +86,27 @@ export default function SearchResults() {
     setSelectedStores([]);
     setHasPriceDropOnly(false);
     setDiscoverNotices([]);
+    setLiveTrackError('');
   }, [queryParam, categoryParam]);
+
+  useEffect(() => {
+    const scroller = categoryScrollerRef.current;
+    if (!scroller) return;
+
+    const updateScrollButtons = () => {
+      setCanScrollCategoriesLeft(scroller.scrollLeft > 2);
+      setCanScrollCategoriesRight(scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+    };
+
+    updateScrollButtons();
+    scroller.addEventListener('scroll', updateScrollButtons, { passive: true });
+    const observer = new ResizeObserver(updateScrollButtons);
+    observer.observe(scroller);
+    return () => {
+      scroller.removeEventListener('scroll', updateScrollButtons);
+      observer.disconnect();
+    };
+  }, [categoryParam, stats]);
 
   const { data: stats } = useQuery({
     queryKey: ['product-stats'],
@@ -103,7 +137,6 @@ export default function SearchResults() {
       maxPrice,
       hasPriceDropOnly,
       sortBy,
-      currentPage,
     ],
     queryFn: () =>
       fetchProducts({
@@ -115,23 +148,22 @@ export default function SearchResults() {
         maxPrice: maxPrice || undefined,
         onlyDrops: hasPriceDropOnly || undefined,
         sort: sortBy,
-        page: currentPage,
-        limit: ITEMS_PER_PAGE,
+        page: 1,
+        limit: 250,
       }),
   });
 
   const trackMutation = useMutation({
     mutationFn: (url: string) => trackProductUrl(url, { autoCompare: false }),
     onSuccess: (res) => {
-      setTrackError('');
-      setUrlInput('');
+      setLiveTrackError('');
       queryClient.invalidateQueries({ queryKey: ['products'] });
       queryClient.invalidateQueries({ queryKey: ['products-recent-home'] });
       queryClient.invalidateQueries({ queryKey: ['product-stats'] });
       navigate(`/product/${res.product.slug || res.product.id}?autoCompare=1`);
     },
     onError: (err) => {
-      setTrackError(
+      setLiveTrackError(
         extractApiError(err, 'Could not extract product details from that URL.').message
       );
     },
@@ -148,7 +180,7 @@ export default function SearchResults() {
       if (res.warnings?.length > 0) {
         const failedStores = res.warnings.map((w) => w.store).join(', ');
         setDiscoverNotices([
-          `Live store search warnings (${failedStores}). You can always paste any direct product URL above for instant tracking.`,
+          `Live store search warnings (${failedStores}). You can paste a direct product URL into the search bar above for instant tracking.`,
         ]);
       } else {
         setDiscoverNotices([]);
@@ -170,7 +202,6 @@ export default function SearchResults() {
   useEffect(() => {
     if (trackUrlParam && trackedParamRef.current !== trackUrlParam) {
       trackedParamRef.current = trackUrlParam;
-      setUrlInput(trackUrlParam);
       triggerTrackUrl(trackUrlParam);
     }
   }, [trackUrlParam, triggerTrackUrl]);
@@ -182,44 +213,204 @@ export default function SearchResults() {
     Boolean(maxPrice) ||
     hasPriceDropOnly;
 
-  // Auto-discover once when opening an empty category/query with no local tracked products
+  const trimmedQuery = queryParam.trim();
+  const shouldAutoSearchCategory =
+    !trimmedQuery &&
+    categoryParam !== 'all' &&
+    Boolean(searchData) &&
+    (searchData?.total || 0) === 0;
+  const effectiveLiveQuery =
+    trimmedQuery ||
+    (shouldAutoSearchCategory ? CATEGORY_LIVE_QUERIES[categoryParam.toLowerCase()] || categoryParam : '');
+
+  const {
+    data: liveSearchData,
+    isLoading: isLiveLoading,
+    isFetching: isLiveFetching,
+    isError: isLiveError,
+    error: liveError,
+    refetch: refetchLiveSearch,
+  } = useQuery({
+    queryKey: ['live-search', effectiveLiveQuery, categoryParam],
+    queryFn: () =>
+      fetchLiveSearch(effectiveLiveQuery, categoryParam !== 'all' ? categoryParam : undefined),
+    enabled: Boolean(effectiveLiveQuery),
+    staleTime: 10 * 60 * 1000,
+    retry: 1,
+  });
+
+  const liveTrackMutation = useMutation({
+    mutationFn: (item: LiveSearchResult) =>
+      trackFromSearch({
+        url: item.url,
+        fallbackProduct: {
+          title: item.title,
+          price: item.price,
+          store: item.store,
+          image: item.image,
+          brand: item.brand,
+          shipping: item.shipping,
+          seller: item.seller,
+          offers: item.offers,
+        },
+        autoCompare: true,
+      }),
+    onMutate: (item) => {
+      setTrackingLiveId(item.id);
+      setLiveTrackError('');
+    },
+    onSuccess: (res) => {
+      setTrackingLiveId(null);
+      queryClient.invalidateQueries({ queryKey: ['products'] });
+      queryClient.invalidateQueries({ queryKey: ['products-recent-home'] });
+      queryClient.invalidateQueries({ queryKey: ['product-stats'] });
+      const needsMoreStores = (res.product.listings?.length || 0) <= 1;
+      navigate(
+        `/product/${res.product.slug || res.product.id}${needsMoreStores ? '?autoCompare=1' : ''}`
+      );
+    },
+    onError: (err) => {
+      setTrackingLiveId(null);
+      setLiveTrackError(
+        extractApiError(err, 'Could not track this live listing. Please try another deal.').message
+      );
+    },
+  });
+
+  const filteredLiveResults = useMemo(() => {
+    const raw = liveSearchData?.results || [];
+    const minNum = minPrice ? Number(minPrice) : null;
+    const maxNum = maxPrice ? Number(maxPrice) : null;
+
+    const filtered = raw.filter((item) => {
+      if (selectedBrands.length > 0) {
+        const brandLower = item.brand.toLowerCase();
+        const titleLower = item.title.toLowerCase();
+        if (
+          !selectedBrands.some(
+            (b) => brandLower === b.toLowerCase() || titleLower.includes(b.toLowerCase())
+          )
+        ) {
+          return false;
+        }
+      }
+      if (selectedStores.length > 0) {
+        const offerStores = new Set(
+          [item.store, ...item.offers.map((o) => o.store)].map((s) => s.toLowerCase())
+        );
+        if (!selectedStores.some((s) => offerStores.has(s.toLowerCase()))) {
+          return false;
+        }
+      }
+      if (minNum !== null && Number.isFinite(minNum) && item.price < minNum) {
+        return false;
+      }
+      if (maxNum !== null && Number.isFinite(maxNum) && item.price > maxNum) {
+        return false;
+      }
+      return true;
+    });
+
+    if (sortBy === 'price-asc') {
+      return [...filtered].sort((a, b) => a.price - b.price);
+    }
+    if (sortBy === 'price-desc') {
+      return [...filtered].sort((a, b) => b.price - a.price);
+    }
+    return filtered;
+  }, [liveSearchData?.results, selectedBrands, selectedStores, minPrice, maxPrice, sortBy]);
+
+  // Auto-discover once only when browsing a category pill without a keyword search
   useEffect(() => {
+    if (trimmedQuery) return;
     if (isLoading || isFetching || hasActiveFilters || isDiscovering) return;
     if (!searchData || searchData.total > 0) return;
 
-    const key = `${categoryParam}::${queryParam.toLowerCase()}`;
-    if (!queryParam && categoryParam === 'all') return;
+    const key = `${categoryParam}::browse`;
+    if (categoryParam === 'all') return;
     if (autoDiscoveredKeysRef.current.has(key)) return;
 
     autoDiscoveredKeysRef.current.add(key);
     triggerDiscover();
   }, [
+    trimmedQuery,
     isLoading,
     isFetching,
     searchData,
     hasActiveFilters,
     categoryParam,
-    queryParam,
     isDiscovering,
     triggerDiscover,
   ]);
 
-  const products = searchData?.products || [];
-  const totalItems = searchData?.total || 0;
-  const totalPages = searchData?.totalPages || 1;
+  const mergedResult = useMemo(
+    () =>
+      filterAndPaginateProducts({
+        liveProducts: searchData?.products || [],
+        q: queryParam,
+        category: categoryParam,
+        brands: selectedBrands,
+        stores: selectedStores,
+        minPrice,
+        maxPrice,
+        onlyDrops: hasPriceDropOnly,
+        sort: sortBy,
+        page: currentPage,
+        limit: ITEMS_PER_PAGE,
+      }),
+    [
+      searchData?.products,
+      queryParam,
+      categoryParam,
+      selectedBrands,
+      selectedStores,
+      minPrice,
+      maxPrice,
+      hasPriceDropOnly,
+      sortBy,
+      currentPage,
+    ]
+  );
 
-  const availableBrands = stats?.brands || [];
+  const products = mergedResult.products;
+  const totalItems = mergedResult.total;
+  const totalPages = mergedResult.totalPages;
+
+  const catalogStats = useMemo(() => getCatalogStats(stats), [stats]);
+  const availableBrands = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { brand, count } of searchData?.filterOptions?.brands || []) {
+      counts.set(brand, count);
+    }
+    const liveCounts = new Map<string, number>();
+    for (const result of liveSearchData?.results || []) {
+      const brand = result.brand?.trim();
+      if (brand) liveCounts.set(brand, (liveCounts.get(brand) || 0) + 1);
+    }
+    for (const [brand, count] of liveCounts) counts.set(brand, Math.max(counts.get(brand) || 0, count));
+    return Array.from(counts.entries())
+      .map(([brand, count]) => ({ brand, count }))
+      .sort((a, b) => b.count - a.count || a.brand.localeCompare(b.brand));
+  }, [searchData?.filterOptions?.brands, liveSearchData?.results]);
   const availableStores = useMemo(() => {
-    const merged = new Set([...DEFAULT_STORES, ...(stats?.stores || [])]);
-    return Array.from(merged);
-  }, [stats]);
-
-  const handleTrackSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!urlInput.trim() || trackMutation.isPending) return;
-    setTrackError('');
-    triggerTrackUrl(urlInput.trim());
-  };
+    const counts = new Map<string, number>();
+    for (const { store, count } of searchData?.filterOptions?.stores || []) {
+      counts.set(store, count);
+    }
+    const liveCounts = new Map<string, number>();
+    for (const result of liveSearchData?.results || []) {
+      const resultStores = new Set<string>();
+      if (result.store) resultStores.add(result.store);
+      for (const offer of result.offers || []) {
+        if (offer.store) resultStores.add(offer.store);
+      }
+      for (const store of resultStores) liveCounts.set(store, (liveCounts.get(store) || 0) + 1);
+    }
+    for (const [store, count] of liveCounts) counts.set(store, Math.max(counts.get(store) || 0, count));
+    return Array.from(counts, ([store, count]) => ({ store, count })).sort((a, b) =>
+      a.store.localeCompare(b.store)
+    );
+  }, [searchData?.filterOptions?.stores, liveSearchData?.results]);
 
   const handleBrandToggle = (brand: string) => {
     setCurrentPage(1);
@@ -257,59 +448,16 @@ export default function SearchResults() {
   };
 
   const currentCategoryObj = CATEGORIES.find((c) => c.id === categoryParam);
-  const categoryCounts = stats?.categoryCounts || {};
+  const categoryCounts = catalogStats.categoryCounts;
+  const scrollCategories = (direction: -1 | 1) => {
+    categoryScrollerRef.current?.scrollBy({ left: direction * 240, behavior: 'smooth' });
+  };
 
   return (
     <div className="flex flex-col pb-20">
-      {/* Live URL Tracker Strip */}
-      <form
-        onSubmit={handleTrackSubmit}
-        className="mb-6 bg-surface border border-border rounded-2xl p-4 sm:p-5 shadow-sm"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-text-primary shrink-0">
-            <Link2 className="w-4 h-4 text-emerald-700" />
-            <span>Track Any Online Product:</span>
-          </div>
-          <div className="flex flex-1 gap-2">
-            <input
-              type="text"
-              value={urlInput}
-              onChange={(e) => {
-                setUrlInput(e.target.value);
-                if (trackError) setTrackError('');
-              }}
-              placeholder="Paste product link from Amazon, Flipkart, Croma, Reliance Digital, Myntra..."
-              className="flex-1 min-w-0 bg-background border border-border rounded-xl px-4 py-2.5 text-sm text-text-primary placeholder-text-secondary focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
-            />
-            <button
-              type="submit"
-              disabled={trackMutation.isPending || !urlInput.trim()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold transition-colors shrink-0 cursor-pointer"
-            >
-              {trackMutation.isPending ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Tracking...</span>
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  <span>Track &amp; Compare</span>
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-        {trackError && (
-          <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-red-700">
-            {trackError}
-          </div>
-        )}
-      </form>
-
       {/* Category Navigation Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-4 mb-6 no-scrollbar">
+      <div className="relative mb-6">
+        <div ref={categoryScrollerRef} className="flex items-center gap-2 overflow-x-auto pb-4 scrollbar-none">
         <button
           onClick={() => handleCategorySelect('all')}
           className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${
@@ -318,7 +466,7 @@ export default function SearchResults() {
               : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
           }`}
         >
-          All Categories ({stats?.total || 0})
+          All Categories ({catalogStats.total})
         </button>
         {CATEGORIES.map((cat) => (
           <button
@@ -336,6 +484,27 @@ export default function SearchResults() {
             </span>
           </button>
         ))}
+        </div>
+        {canScrollCategoriesLeft && (
+          <button
+            type="button"
+            aria-label="Scroll categories left"
+            onClick={() => scrollCategories(-1)}
+            className="absolute left-0 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-white/95 text-slate-700 shadow-sm transition-colors hover:text-emerald-700"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+        )}
+        {canScrollCategoriesRight && (
+          <button
+            type="button"
+            aria-label="Scroll categories right"
+            onClick={() => scrollCategories(1)}
+            className="absolute right-0 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-white/95 text-slate-700 shadow-sm transition-colors hover:text-emerald-700"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col md:flex-row gap-8">
@@ -456,7 +625,7 @@ export default function SearchResults() {
                 <h3 className="font-semibold text-text-primary text-sm">Available Stores</h3>
               </div>
               <div className="space-y-2">
-                {availableStores.map((store) => {
+                {availableStores.map(({ store, count }) => {
                   const isChecked = selectedStores.includes(store);
                   return (
                     <label
@@ -482,6 +651,7 @@ export default function SearchResults() {
                       >
                         {store}
                       </span>
+                      <span className="ml-auto text-[11px] text-text-secondary">{count}</span>
                     </label>
                   );
                 })}
@@ -687,7 +857,7 @@ export default function SearchResults() {
                 </div>
               )}
             </>
-          ) : (
+          ) : !trimmedQuery ? (
             <div className="bg-surface border border-border rounded-2xl p-12 text-center flex flex-col items-center">
               <SlidersHorizontal className="w-12 h-12 text-text-secondary/40 mb-4" />
               <h3 className="text-lg font-bold text-text-primary mb-2">
@@ -695,8 +865,8 @@ export default function SearchResults() {
               </h3>
               <p className="text-sm text-text-secondary max-w-md mb-6">
                 {hasActiveFilters
-                  ? 'Try clearing your active filters, or paste any direct product URL above to track it.'
-                  : 'Paste any Amazon, Flipkart, Croma, or Reliance Digital product URL above to track live prices, or search live stores below.'}
+                  ? 'Try clearing your active filters, or use the search bar above to find another product.'
+                  : 'Search by product name or paste a product URL in the search bar above, or search live stores below.'}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3">
                 {hasActiveFilters && (
@@ -717,6 +887,199 @@ export default function SearchResults() {
                 </button>
               </div>
             </div>
+          ) : null}
+
+          {/* Live Across Indian Stores (Serper Google Shopping India) */}
+          {effectiveLiveQuery && (
+            <section className={products.length > 0 ? 'mt-10 pt-8 border-t border-border' : ''}>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-xl font-bold text-text-primary">
+                      Live Across Indian Stores
+                    </h2>
+                    {liveSearchData?.cached && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Cached
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-text-secondary mt-0.5">
+                    Live product listings found across retailers for &ldquo;{effectiveLiveQuery}&rdquo;
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => refetchLiveSearch()}
+                  disabled={isLiveFetching}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-border bg-surface hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors self-start sm:self-auto cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLiveFetching ? 'animate-spin text-emerald-700' : ''}`} />
+                  <span>{isLiveFetching ? 'Refreshing...' : 'Refresh Live Results'}</span>
+                </button>
+              </div>
+
+              {liveTrackError && (
+                <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+                  {liveTrackError}
+                </div>
+              )}
+
+              {liveSearchData?.warning && (
+                <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
+                  {liveSearchData.warning}
+                </div>
+              )}
+
+              {isLiveLoading ? (
+                <div className="bg-surface border border-border rounded-2xl p-10 text-center flex flex-col items-center">
+                  <Loader2 className="w-8 h-8 text-emerald-700 animate-spin mb-3" />
+                  <p className="text-sm font-semibold text-text-primary">
+                    Searching live Indian stores for &ldquo;{effectiveLiveQuery}&rdquo;...
+                  </p>
+                  <p className="text-xs text-text-secondary mt-1">
+                    Fetching live prices, store ratings, and product images.
+                  </p>
+                </div>
+              ) : isLiveError ? (
+                <div className="bg-surface border border-red-200 rounded-2xl p-8 text-center">
+                  <p className="text-sm font-semibold text-red-700 mb-3">
+                    {extractApiError(liveError, 'Could not fetch live shopping results right now.').message}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => refetchLiveSearch()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Try Again</span>
+                  </button>
+                </div>
+              ) : filteredLiveResults.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {filteredLiveResults.map((item) => {
+                    const isTrackingThis = trackingLiveId === item.id;
+                    const dealHref = item.affiliateUrl || item.url;
+                    return (
+                      <div
+                        key={item.id}
+                        className="group bg-surface border border-border rounded-xl p-4 flex flex-col h-full transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-200"
+                      >
+                        <div className="relative aspect-[4/3] w-full mb-3.5 rounded-lg overflow-hidden flex items-center justify-center p-3 bg-background/60">
+                          <ProductImage
+                            src={item.image}
+                            alt={item.title}
+                            fallbackLabel={item.store}
+                            className="w-full h-full object-contain mix-blend-multiply transition-transform duration-200 group-hover:scale-105"
+                            iconClassName="w-10 h-10 text-emerald-700/40 mb-1"
+                            labelClassName="text-xs font-medium text-text-secondary"
+                          />
+                          {item.storeCount > 1 && (
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-700 text-white shadow-sm">
+                              {item.storeCount} stores
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-800">
+                            <LogoBadge src={getStoreLogo(item.store, item.url)} alt={item.store} size="sm" />
+                            <span>{item.store}</span>
+                          </span>
+                          {item.rating !== null && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600">
+                              <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                              <span>{item.rating.toFixed(1)}</span>
+                              {item.ratingCount !== null && (
+                                <span className="text-[11px] font-normal text-text-secondary">
+                                  ({item.ratingCount.toLocaleString('en-IN')})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="font-medium text-text-primary text-sm leading-snug line-clamp-2 mb-2">
+                          {item.title}
+                        </h3>
+
+                        <div className="mt-auto pt-2">
+                          <div className="text-xl font-bold text-text-primary">
+                            ₹{Number(item.price || 0).toLocaleString('en-IN')}
+                          </div>
+                          {item.shipping ? (
+                            <div className="text-[11px] text-emerald-700 font-medium mt-0.5 line-clamp-1">
+                              {item.shipping}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-text-secondary mt-0.5">
+                              {item.storeCount > 1
+                                ? `Best of ${item.storeCount} matching stores`
+                                : 'Live Indian store offer'}
+                            </div>
+                          )}
+
+                          <div className="mt-3.5 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => liveTrackMutation.mutate(item)}
+                              disabled={Boolean(trackingLiveId)}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                            >
+                              {isTrackingThis ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Tracking...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <GitCompareArrows className="w-3.5 h-3.5" />
+                                  <span>Track &amp; Compare</span>
+                                </>
+                              )}
+                            </button>
+                            <a
+                              href={dealHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-lg border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors shrink-0"
+                              title={`View deal on ${item.store}`}
+                            >
+                              <span>View Deal</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                products.length === 0 && (
+                  <div className="bg-surface border border-border rounded-2xl p-10 text-center flex flex-col items-center">
+                    <SlidersHorizontal className="w-10 h-10 text-text-secondary/40 mb-3" />
+                    <h3 className="text-base font-bold text-text-primary mb-1.5">
+                      No matching products found
+                    </h3>
+                    <p className="text-xs text-text-secondary max-w-md mb-5">
+                      {hasActiveFilters
+                        ? 'Try clearing your active sidebar filters to view all live offers.'
+                        : 'Try another product name or paste an Amazon, Flipkart, or Croma product link in the search bar above.'}
+                    </p>
+                    {hasActiveFilters && (
+                      <button
+                        type="button"
+                        onClick={clearAllFilters}
+                        className="px-5 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 cursor-pointer"
+                      >
+                        Clear all filters
+                      </button>
+                    )}
+                  </div>
+                )
+              )}
+            </section>
           )}
         </div>
       </div>

@@ -20,6 +20,7 @@ const authStore = await import('../store.js');
 const productStore = await import('../productStore.js');
 const { createApp } = await import('../index.js');
 const { createAlertsRouter } = await import('../routes/alerts.js');
+const { getAuthCookieOptions } = await import('../routes/auth.js');
 const { createDashboardRouter } = await import('../routes/dashboard.js');
 const { createProductsRouter } = await import('../routes/products.js');
 const { createWishlistRouter } = await import('../routes/wishlist.js');
@@ -70,6 +71,56 @@ test('Unauthenticated requests to alerts, wishlist, and dashboard return 401', a
   }
 
   assert.equal(startPriceMonitorScheduler(), null);
+
+  // Security headers via Helmet and cross-origin cookie flags in production
+  const healthRes = await fetch(`${baseUrl}/api/health`);
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
+  const health = await healthRes.json();
+  for (const key of ['status', 'dbConnected', 'uptime', 'lastPriceCheckAt', 'serperConfigured']) {
+    assert.equal(Object.hasOwn(health, key), true, `health response includes ${key}`);
+  }
+
+  const previousCronSecret = process.env.CRON_SECRET;
+  process.env.CRON_SECRET = 'test-cron-secret';
+  try {
+    const unauthorizedCron = await fetch(`${baseUrl}/api/cron/price-check`, { method: 'POST' });
+    assert.equal(unauthorizedCron.status, 401);
+    const authorizedCron = await fetch(`${baseUrl}/api/cron/price-check`, {
+      method: 'POST',
+      headers: { 'x-cron-secret': process.env.CRON_SECRET },
+    });
+    assert.equal(authorizedCron.status, 200);
+    assert.equal((await authorizedCron.json()).status, 'ok');
+  } finally {
+    if (previousCronSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = previousCronSecret;
+  }
+
+  const prevEnv = process.env.NODE_ENV;
+  try {
+    process.env.NODE_ENV = 'test';
+    const devCookie = getAuthCookieOptions();
+    assert.equal(devCookie.secure, false);
+    assert.equal(devCookie.sameSite, 'lax');
+
+    process.env.NODE_ENV = 'production';
+    const prodCookie = getAuthCookieOptions();
+    assert.equal(prodCookie.httpOnly, true);
+    assert.equal(prodCookie.secure, true);
+    assert.equal(prodCookie.sameSite, 'none');
+    assert.equal(prodCookie.path, '/');
+
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
+    assert.equal(logoutRes.status, 200);
+    const setCookie = logoutRes.headers.get('set-cookie') || '';
+    assert.match(setCookie, /compario_token=/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /Secure/i);
+    assert.match(setCookie, /SameSite=None/i);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
 });
 
 test('Authenticated alerts, wishlist, dashboard summary, mailer, and price monitor work end-to-end', async (t) => {
@@ -113,6 +164,11 @@ test('Authenticated alerts, wishlist, dashboard summary, mailer, and price monit
       lastCheckedAt: staleDate,
     },
   });
+
+  // Same-day observations collapse to 1 day -> 90D metrics remain 0 until >= 2 distinct days exist
+  assert.equal(product1.avgPrice90D, 0);
+  assert.equal(product1.lowestPrice, 0);
+  assert.equal(product1.highestPrice, 0);
 
   const product2 = await productStore.upsertProductFromListing({
     title: 'Sony WH-1000XM5 Headphones',
@@ -250,7 +306,23 @@ test('Authenticated alerts, wishlist, dashboard summary, mailer, and price monit
   assert.equal(wishlistData.wishlist[0].currentBestPrice, 70000);
   assert.equal(wishlistData.wishlist[0].listingsCount, 1);
 
-  // 5. Dashboard summary before trigger
+  // 5a. Same-day dashboard summary keeps avgPrice90D/estimatedSavings at 0 until >= 2 distinct days exist
+  const dashSameDay = await fetch(`${baseUrl}/api/dashboard/summary`, {
+    headers: { Cookie: `compario_token=${token1}` },
+  });
+  assert.equal(dashSameDay.status, 200);
+  const dashSameDayData = await dashSameDay.json();
+  assert.equal(dashSameDayData.estimatedSavings, 0);
+  assert.equal(dashSameDayData.recentDrops.length, 0);
+
+  // Backdate product1's initial 80,000 history entry by 2 days to simulate multi-day tracking
+  const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+  const storeSnapshot = JSON.parse(await fs.readFile(process.env.PRODUCT_STORE_PATH, 'utf8'));
+  const p1Record = storeSnapshot.products.find((p) => p.id === product1.id);
+  p1Record.priceHistory[0].recordedAt = twoDaysAgo;
+  await fs.writeFile(process.env.PRODUCT_STORE_PATH, JSON.stringify(storeSnapshot, null, 2), 'utf8');
+
+  // 5b. Multi-day dashboard summary reflects 75,000 avg - 70,000 current = 5,000 savings
   const dashBefore = await fetch(`${baseUrl}/api/dashboard/summary`, {
     headers: { Cookie: `compario_token=${token1}` },
   });

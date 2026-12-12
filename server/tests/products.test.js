@@ -24,6 +24,7 @@ const {
   validateProductUrl,
 } = await import('../services/urlScraper.js');
 const { createProductsRouter } = await import('../routes/products.js');
+const productStore = await import('../productStore.js');
 
 const AMAZON_HTML = `
 <!doctype html>
@@ -167,7 +168,7 @@ test('URL canonicalization, store detection, Indian currency parsing, and affili
   assert.equal(detectStore('https://www.flipkart.com/item'), 'Flipkart');
   assert.equal(detectStore('https://www.reliancedigital.in/item'), 'Reliance Digital');
   assert.equal(detectStore('https://www.tatacliq.com/item'), 'Tata Cliq');
-  assert.equal(detectStore('https://shop.boat-lifestyle.com/products/rockerz'), 'Boat Lifestyle');
+  assert.equal(detectStore('https://shop.boat-lifestyle.com/products/rockerz'), 'boAt');
 
   assert.equal(parsePrice('₹1,29,900'), 129900);
   assert.equal(parsePrice('Rs. 49,999.00'), 49999);
@@ -321,7 +322,7 @@ test('/api/products endpoints handle track, caching, search, drops, detail, and 
   });
   assert.equal(fkRes.status, 200);
 
-  // 6. Refresh Amazon product after price drop -> drops endpoint reflects it
+  // 6. Refresh Amazon product on same day -> price updates cleanly while 90D stats require >= 2 distinct days
   currentAmazonPrice = 61999;
   const refreshRes = await fetch(`${baseUrl}/api/products/${trackData.product.slug}/refresh`, {
     method: 'POST',
@@ -330,7 +331,25 @@ test('/api/products endpoints handle track, caching, search, drops, detail, and 
   const refreshedData = await refreshRes.json();
   assert.equal(refreshedData.refreshedCount, 1);
   assert.equal(refreshedData.product.currentBestPrice, 61999);
-  assert.equal(refreshedData.product.avgPrice90D, 65999);
+  assert.equal(refreshedData.product.avgPrice90D, 0);
+  assert.equal(refreshedData.product.lowestPrice, 0);
+  assert.equal(refreshedData.product.highestPrice, 0);
+
+  const sameDayDropsRes = await fetch(`${baseUrl}/api/products/drops?limit=5`);
+  assert.equal(sameDayDropsRes.status, 200);
+  const sameDayDropsData = await sameDayDropsRes.json();
+  assert.equal(sameDayDropsData.products.length, 0);
+
+  // Backdate initial 69,999 observation by 3 days so >= 2 distinct days exist
+  const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+  const productStoreSnapshot = JSON.parse(await fs.readFile(process.env.PRODUCT_STORE_PATH, 'utf8'));
+  const iphoneRecord = productStoreSnapshot.products.find((p) => p.id === trackData.product.id);
+  iphoneRecord.priceHistory[0].recordedAt = threeDaysAgo;
+  await fs.writeFile(
+    process.env.PRODUCT_STORE_PATH,
+    JSON.stringify(productStoreSnapshot, null, 2),
+    'utf8'
+  );
 
   // 7. Search + Pagination
   const searchRes = await fetch(`${baseUrl}/api/products?q=iphone&store=Amazon&page=1&limit=10`);
@@ -339,16 +358,160 @@ test('/api/products endpoints handle track, caching, search, drops, detail, and 
   assert.equal(searchData.total, 1);
   assert.equal(searchData.products[0].listings[0].affiliateUrl, 'https://www.amazon.in/dp/B0CHX1W1XY');
 
-  // 8. Price drops
+  // 8. Multi-day price drops & 90D stats reflect the drop (69999 -> 61999, avg 65999)
   const dropsRes = await fetch(`${baseUrl}/api/products/drops?limit=5`);
   assert.equal(dropsRes.status, 200);
   const dropsData = await dropsRes.json();
   assert.equal(dropsData.products.length, 1);
   assert.equal(dropsData.products[0].id, trackData.product.id);
+  assert.equal(dropsData.products[0].avgPrice90D, 65999);
+  assert.equal(dropsData.products[0].lowestPrice, 61999);
+  assert.equal(dropsData.products[0].highestPrice, 69999);
 
   // 9. Get by slug & 404
   const detailRes = await fetch(`${baseUrl}/api/products/${trackData.product.slug}`);
   assert.equal(detailRes.status, 200);
+  const detailData = await detailRes.json();
+  assert.equal(detailData.product.avgPrice90D, 65999);
   const missingRes = await fetch(`${baseUrl}/api/products/does-not-exist-slug`);
   assert.equal(missingRes.status, 404);
+});
+
+test('search facets are scoped and multi-store savings ignore excluded imports', async () => {
+  const phone = await productStore.upsertProductFromListing({
+    title: 'FacetScope Apple iPhone 16 128GB',
+    brand: 'Apple',
+    category: 'Smartphones',
+    listings: [
+      {
+        store: 'Amazon',
+        url: 'https://www.amazon.in/dp/B0FACETSCP1',
+        price: 50000,
+      },
+      {
+        store: 'Desertcart',
+        url: 'https://www.desertcart.in/products/facet-phone',
+        price: 40000,
+      },
+    ],
+  });
+  await productStore.mergeListingsIntoProduct(phone.id, [
+    {
+      store: 'Croma',
+      url: 'https://www.croma.com/facet-phone/p/1001',
+      price: 52000.94,
+    },
+  ]);
+  await productStore.upsertProductFromListing({
+    title: 'FacetScope Nikon Mirrorless Camera',
+    brand: 'Nikon',
+    category: 'Cameras',
+    listing: {
+      store: 'boat-lifestyle.com',
+      url: 'https://www.boat-lifestyle.com/products/facet-camera',
+      price: 30000,
+    },
+  });
+
+  const scoped = await productStore.searchProducts({
+    query: 'FacetScope',
+    category: 'Smartphones',
+    limit: 20,
+  });
+  assert.deepEqual(scoped.filterOptions.brands, [{ brand: 'Apple', count: 1 }]);
+  assert.deepEqual(
+    scoped.filterOptions.stores.map(({ store }) => store).sort(),
+    ['Amazon', 'Croma']
+  );
+  assert.equal(scoped.products[0].currentBestPrice, 50000);
+
+  const savings = await productStore.getTopMultiStoreSavings(10);
+  const phoneSavings = savings.find((product) => product.id === phone.id);
+  assert.ok(phoneSavings);
+  assert.equal(phoneSavings.multiStoreSavings.amount, 2001);
+  assert.equal(phoneSavings.multiStoreSavings.comparedStore, 'Croma');
+});
+
+test('price history records daily snapshots only on change and rejects implausible drops', async () => {
+  const product = await productStore.upsertProductFromListing({
+    title: 'HistoryQuality Pixel 10 Smartphone',
+    brand: 'Google',
+    category: 'Smartphones',
+    listing: {
+      store: 'Amazon',
+      url: 'https://www.amazon.in/dp/B0HISTORYQ1',
+      price: 50000,
+    },
+  });
+  assert.equal(product.priceHistory.length, 1);
+
+  let updated = await productStore.mergeListingsIntoProduct(product.id, {
+    store: 'Amazon',
+    url: 'https://www.amazon.in/dp/B0HISTORYQ1',
+    price: 50000,
+  });
+  assert.equal(updated.priceHistory.length, 1, 'unchanged same-day prices do not add history points');
+
+  updated = await productStore.mergeListingsIntoProduct(product.id, {
+    store: 'Amazon',
+    url: 'https://www.amazon.in/dp/B0HISTORYQ1',
+    price: 51000,
+  });
+  assert.equal(updated.priceHistory.length, 2, 'a price change adds a history point');
+
+  updated = await productStore.mergeListingsIntoProduct(product.id, {
+    store: 'Amazon',
+    url: 'https://www.amazon.in/dp/B0HISTORYQ1',
+    price: 51000,
+    inStock: false,
+  });
+  assert.equal(updated.priceHistory.length, 3, 'a stock status change adds a history point');
+  assert.equal(updated.priceHistory.at(-1).inStock, false);
+
+  updated = await productStore.mergeListingsIntoProduct(product.id, {
+    store: 'Amazon',
+    url: 'https://www.amazon.in/dp/B0HISTORYQ1',
+    price: 51000,
+    inStock: true,
+  });
+  await productStore.mergeListingsIntoProduct(product.id, {
+    store: 'Croma',
+    url: 'https://www.croma.com/history-quality/p/1002',
+    price: 52000,
+  });
+
+  await assert.rejects(
+    productStore.mergeListingsIntoProduct(product.id, {
+      store: 'Flipkart',
+      url: 'https://www.flipkart.com/history-quality/p/itm1003',
+      price: 5000,
+    }),
+    (error) => error.statusCode === 422
+  );
+  await assert.rejects(
+    productStore.mergeListingsIntoProduct(product.id, {
+      store: 'Flipkart',
+      url: 'https://www.flipkart.com/history-quality/p/itm1003',
+      price: 0,
+    }),
+    (error) => error.statusCode === 400
+  );
+
+  const storeSnapshot = JSON.parse(await fs.readFile(process.env.PRODUCT_STORE_PATH, 'utf8'));
+  const historyRecord = storeSnapshot.products.find((item) => item.id === product.id);
+  const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+  historyRecord.priceHistory
+    .filter((point) => point.store === 'Amazon')
+    .forEach((point) => {
+      point.recordedAt = twoDaysAgo;
+    });
+  await fs.writeFile(process.env.PRODUCT_STORE_PATH, JSON.stringify(storeSnapshot, null, 2), 'utf8');
+
+  updated = await productStore.mergeListingsIntoProduct(product.id, {
+    store: 'Amazon',
+    url: 'https://www.amazon.in/dp/B0HISTORYQ1',
+    price: 51000,
+    inStock: true,
+  });
+  assert.equal(updated.priceHistory.length, historyRecord.priceHistory.length + 1);
 });

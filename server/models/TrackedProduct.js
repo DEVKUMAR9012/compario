@@ -61,6 +61,10 @@ const priceHistorySchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    inStock: {
+      type: Boolean,
+      default: true,
+    },
     recordedAt: {
       type: Date,
       default: Date.now,
@@ -113,6 +117,30 @@ const trackedProductSchema = new mongoose.Schema(
     specs: {
       type: mongoose.Schema.Types.Mixed,
       default: {},
+    },
+    mrp: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    bankOffers: {
+      type: [
+        new mongoose.Schema(
+          {
+            bank: { type: String, trim: true, default: '' },
+            title: { type: String, trim: true, default: '' },
+            discountText: { type: String, trim: true, default: '' },
+            discountValue: { type: Number, default: 0 },
+            maxDiscount: { type: Number, default: 0 },
+          },
+          { _id: false }
+        ),
+      ],
+      default: [],
+    },
+    specsUpdatedAt: {
+      type: Date,
+      default: null,
     },
     listings: {
       type: [listingSchema],

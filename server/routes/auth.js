@@ -63,18 +63,20 @@ function signToken(userId) {
   return jwt.sign({ id: String(userId) }, getJwtSecret(), { expiresIn: '7d' });
 }
 
-function cookieOptions() {
+export function getAuthCookieOptions() {
+  const isProd = process.env.NODE_ENV === 'production';
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+    path: '/',
     maxAge: 7 * 24 * 60 * 60 * 1000,
   };
 }
 
 function issueAuthResponse(res, user, statusCode = 200) {
   const token = signToken(user._id || user.id);
-  res.cookie('compario_token', token, cookieOptions());
+  res.cookie('compario_token', token, getAuthCookieOptions());
   return res.status(statusCode).json({
     success: true,
     user: serializeUser(user),
@@ -485,11 +487,8 @@ router.get('/me', async (req, res) => {
 
 // ─── POST /api/auth/logout ───────────────────────────────────────────────────
 router.post('/logout', (_req, res) => {
-  res.clearCookie('compario_token', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-  });
+  const { maxAge: _maxAge, ...clearOpts } = getAuthCookieOptions();
+  res.clearCookie('compario_token', clearOpts);
   return res.json({ success: true, message: 'Logged out successfully.' });
 });
 

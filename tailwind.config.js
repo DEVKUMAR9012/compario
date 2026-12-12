@@ -15,14 +15,14 @@ export default {
         surface: '#FFFFFF',
         border: '#E5E7EB',
         primary: {
-          DEFAULT: '#4338CA',
-          light: '#6366F1',
-          dark: '#3730A3',
+          DEFAULT: '#059669',
+          light: '#10B981',
+          dark: '#047857',
         },
         secondary: {
-          DEFAULT: '#8B5CF6',
-          light: '#A78BFA',
-          dark: '#7C3AED',
+          DEFAULT: '#64748B',
+          light: '#94A3B8',
+          dark: '#334155',
         },
         text: {
           primary: '#111318',

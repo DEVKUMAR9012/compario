@@ -89,7 +89,7 @@ slide2.addShape(pptx.ShapeType.roundRect, { x: 5.3, y: 2.0, w: 4.2, h: 4.5, fill
 slide2.addText("Current Data Flow", { x: 5.6, y: 2.2, w: 3.6, fontSize: 18, bold: true, color: COLORS.warning, fontFace: FONTS.main });
 slide2.addText([
   { text: "Data loads directly from ", options: { color: COLORS.textSecondary } },
-  { text: "src/data/products.ts", options: { bold: true, color: COLORS.textPrimary } },
+  { text: "server/productStore.js", options: { bold: true, color: COLORS.textPrimary } },
   { text: ".\n\n", options: { color: COLORS.textSecondary } },
   { text: "Limitation:\n", options: { bold: true, color: COLORS.danger } },
   { text: "Without a backend, user preferences (Wishlists, Alerts) are lost on page refresh.", options: { color: COLORS.textSecondary } }

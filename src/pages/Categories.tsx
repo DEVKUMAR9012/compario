@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Layers, CheckCircle2 } from 'lucide-react';
 import { CATEGORIES } from '../data/categories';
 import { fetchProductStats } from '../lib/api';
+import { getCatalogStats } from '../lib/catalogUtils';
 
 export default function Categories() {
   const { data: stats } = useQuery({
@@ -11,8 +12,9 @@ export default function Categories() {
     staleTime: 30_000,
   });
 
-  const categoryCounts = stats?.categoryCounts || {};
-  const totalCount = stats?.total || 0;
+  const catalogStats = getCatalogStats(stats);
+  const categoryCounts = catalogStats.categoryCounts;
+  const totalCount = catalogStats.total;
 
   return (
     <div className="flex flex-col space-y-10 pb-20">
@@ -85,23 +87,6 @@ export default function Categories() {
                   {category.description}
                 </p>
 
-                {/* Featured Brands */}
-                <div className="mb-6">
-                  <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider block mb-2">
-                    Top Featured Brands
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {category.featuredBrands.map((brand) => (
-                      <Link
-                        key={brand}
-                        to={`/search?category=${category.id}&q=${encodeURIComponent(brand)}`}
-                        className="text-xs bg-background border border-border px-2.5 py-1 rounded-md text-text-secondary hover:text-primary hover:border-primary/40 transition-colors"
-                      >
-                        {brand}
-                      </Link>
-                    ))}
-                  </div>
-                </div>
               </div>
 
               {/* Action Button */}

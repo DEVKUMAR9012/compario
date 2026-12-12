@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "server": "node --env-file=server/.env server/index.js",
+    "sync:catalog": "node --env-file=server/.env server/scripts/syncLiveCatalog.js",
+    "download:logos": "node server/scripts/downloadLogos.js",
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview"
@@ -18,11 +20,11 @@
     "clsx": "^2.1.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
-    "csv-parse": "^7.0.3",
     "dotenv": "^18.0.4",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.0",
     "framer-motion": "^13.4.0",
+    "helmet": "^9.0.0",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^1.47.0",
     "mongoose": "^9.10.2",

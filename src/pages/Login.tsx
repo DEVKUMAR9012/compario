@@ -1018,7 +1018,7 @@ export default function Login() {
             </h1>
             <p className="text-slate-600">
               {mode === 'signin' && 'Your smarter shopping decisions start here.'}
-              {mode === 'signup' && 'Track prices and alerts across 840+ products.'}
+              {mode === 'signup' && 'Search live retailer listings and track the products you care about.'}
               {mode === 'forgot' && (forgotStep === 'request'
                 ? 'We will email you a 6-digit verification code.'
                 : `Enter the code sent to ${email}.`)}

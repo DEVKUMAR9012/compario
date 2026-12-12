@@ -152,9 +152,9 @@ export default function AuthModal() {
 
           <div className="p-8">
             {/* Icon */}
-            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center mb-6 ${step === 'email' ? 'bg-violet-600/20' : 'bg-emerald-500/20'}`}>
+            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center mb-6 ${step === 'email' ? 'bg-emerald-600/20' : 'bg-emerald-500/20'}`}>
               {step === 'email'
-                ? <Mail className="w-7 h-7 text-violet-400" />
+                ? <Mail className="w-7 h-7 text-emerald-400" />
                 : <ShieldCheck className="w-7 h-7 text-emerald-400" />
               }
             </div>
@@ -199,7 +199,7 @@ export default function AuthModal() {
                       value={email}
                       onChange={(e) => { setEmail(e.target.value); setError(''); }}
                       placeholder="you@example.com"
-                      className="w-full pl-10 pr-4 py-3 bg-[#0f1117] border border-[#2a2d3e] rounded-xl text-white placeholder-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none transition-all text-sm"
+                      className="w-full pl-10 pr-4 py-3 bg-[#0f1117] border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none transition-all text-sm"
                     />
                   </div>
                 </div>
@@ -215,7 +215,7 @@ export default function AuthModal() {
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="John Doe"
-                      className="w-full pl-10 pr-4 py-3 bg-[#0f1117] border border-[#2a2d3e] rounded-xl text-white placeholder-slate-500 focus:border-violet-500 focus:ring-1 focus:ring-violet-500 outline-none transition-all text-sm"
+                      className="w-full pl-10 pr-4 py-3 bg-[#0f1117] border border-slate-700 rounded-xl text-white placeholder-slate-500 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 outline-none transition-all text-sm"
                     />
                   </div>
                 </div>
@@ -223,7 +223,7 @@ export default function AuthModal() {
                 <button
                   type="submit"
                   disabled={loading || !email.trim()}
-                  className="w-full flex items-center justify-center gap-2 py-3 px-6 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded-xl transition-all duration-200 text-sm"
+                  className="w-full flex items-center justify-center gap-2 py-3 px-6 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded-xl transition-all duration-200 text-sm"
                 >
                   {loading ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -238,7 +238,7 @@ export default function AuthModal() {
             {step === 'otp' && (
               <form onSubmit={handleVerifyOTP} className="space-y-6">
                 {isNewUser && (
-                  <div className="px-4 py-2.5 bg-violet-500/10 border border-violet-500/20 rounded-xl text-violet-300 text-xs">
+                  <div className="px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-300 text-xs">
                     🎉 New account will be created for <strong>{email}</strong>
                   </div>
                 )}
@@ -261,8 +261,8 @@ export default function AuthModal() {
                         onKeyDown={(e) => handleOTPKeyDown(idx, e)}
                         className={`w-12 h-14 text-center text-xl font-bold bg-[#0f1117] border rounded-xl text-white outline-none transition-all duration-200 ${
                           digit
-                            ? 'border-violet-500 bg-violet-500/10'
-                            : 'border-[#2a2d3e] focus:border-violet-500 focus:ring-1 focus:ring-violet-500'
+                            ? 'border-emerald-500 bg-emerald-500/10'
+                            : 'border-slate-700 focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500'
                         }`}
                       />
                     ))}
@@ -294,7 +294,7 @@ export default function AuthModal() {
                     type="button"
                     onClick={handleResend}
                     disabled={resendTimer > 0 || loading}
-                    className="flex items-center gap-1 text-slate-400 hover:text-violet-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                    className="flex items-center gap-1 text-slate-400 hover:text-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     {resendTimer > 0 ? `Resend in ${resendTimer}s` : 'Resend OTP'}

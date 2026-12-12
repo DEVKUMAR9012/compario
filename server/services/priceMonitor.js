@@ -1,9 +1,16 @@
 import * as defaultProductStore from '../productStore.js';
+import * as defaultAuthStore from '../store.js';
 import { sendPriceDropAlertEmail } from './mailer.js';
+import { isTelegramConfigured, sendPriceDropTelegram } from './telegram.js';
 import { buildAffiliateUrl, scrapeProductFromUrl } from './urlScraper.js';
 
 let monitorTimer = null;
 let isCycleRunning = false;
+let lastPriceCheckAt = null;
+
+export function getLastPriceCheckAt() {
+  return lastPriceCheckAt;
+}
 
 function getClientBaseUrl() {
   return (process.env.CLIENT_URL || 'http://localhost:5173').split(',')[0].trim().replace(/\/$/, '');
@@ -29,7 +36,12 @@ function pickBestListing(product) {
 
 export async function checkAlertsForProduct(
   product,
-  { sendEmailImpl = sendPriceDropAlertEmail, store = defaultProductStore } = {}
+  {
+    sendEmailImpl = sendPriceDropAlertEmail,
+    sendTelegramImpl = sendPriceDropTelegram,
+    store = defaultProductStore,
+    authStore = defaultAuthStore,
+  } = {}
 ) {
   if (!product?.id || !(Number(product.currentBestPrice) > 0)) {
     return { checkedCount: 0, triggeredCount: 0, triggeredAlerts: [] };
@@ -67,6 +79,24 @@ export async function checkAlertsForProduct(
           image: product.image || '',
         });
 
+        if (isTelegramConfigured() && authStore?.findUserById) {
+          const alertUser = await authStore.findUserById(alert.userId).catch(() => null);
+          if (alertUser?.telegramChatId) {
+            await sendTelegramImpl({
+              chatId: alertUser.telegramChatId,
+              productTitle: product.title,
+              productUrl,
+              comparionUrl,
+              targetPrice: alert.targetPrice,
+              currentPrice,
+              avgPrice90D: Number(product.avgPrice90D || 0),
+              store: storeName,
+            }).catch((tgErr) => {
+              console.error(`[priceMonitor] Telegram notify failed for ${alert.userId}:`, tgErr);
+            });
+          }
+        }
+
         const updatedAlert = await store.markAlertTriggered(alert.id, currentPrice);
         if (updatedAlert) {
           triggeredAlerts.push(updatedAlert);
@@ -97,6 +127,7 @@ export async function runPriceCheckCycle({
   }
 
   isCycleRunning = true;
+  lastPriceCheckAt = new Date().toISOString();
   try {
     const allProducts = await store.getAllTrackedProducts();
     const cutoff = Date.now() - staleHours * 60 * 60 * 1000;

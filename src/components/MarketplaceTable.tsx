@@ -1,11 +1,7 @@
-import { CheckCircle2, ExternalLink, Store } from 'lucide-react';
+import { CheckCircle2, ExternalLink } from 'lucide-react';
+import LogoBadge from './LogoBadge';
+import { getStoreLogo } from '../lib/logos';
 import type { StoreListing } from '../types/trackedProduct';
-
-const STORE_LOGOS: Record<string, string> = {
-  Amazon: 'https://upload.wikimedia.org/wikipedia/commons/a/a9/Amazon_logo.svg',
-  Flipkart: 'https://upload.wikimedia.org/wikipedia/commons/e/e5/Flipkart_logo_%282026%29.svg',
-  'Reliance Digital': 'https://upload.wikimedia.org/wikipedia/commons/a/ad/Reliance_Digital.svg',
-};
 
 function formatCheckedAt(iso: string | null) {
   if (!iso) return 'Recently';
@@ -55,7 +51,7 @@ export default function MarketplaceTable({ stores, bestPrice }: MarketplaceTable
             {sorted.map((offer, idx) => {
               const isBest = offer.inStock && offer.price === lowestInStock;
               const savings = Math.max(0, Math.round(highestListingPrice - offer.price));
-              const logo = STORE_LOGOS[offer.store];
+              const logo = getStoreLogo(offer.store, offer.url);
               const dealLink = offer.affiliateUrl || offer.url;
               return (
                 <tr
@@ -66,22 +62,7 @@ export default function MarketplaceTable({ stores, bestPrice }: MarketplaceTable
                 >
                   <td className="px-6 py-4 whitespace-nowrap">
                     <div className="flex items-center gap-3">
-                      {logo ? (
-                        <div className="h-7 w-20 flex items-center justify-start bg-white rounded p-1 mix-blend-multiply">
-                          <img
-                            src={logo}
-                            alt={offer.store}
-                            onError={(e) => {
-                              (e.currentTarget.parentElement as HTMLElement).style.display = 'none';
-                            }}
-                            className="max-h-full max-w-full object-contain"
-                          />
-                        </div>
-                      ) : (
-                        <div className="h-7 w-7 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                          <Store className="w-4 h-4" />
-                        </div>
-                      )}
+                      <LogoBadge src={logo} alt={offer.store} size="md" />
                       <span className="font-medium text-text-primary text-sm">{offer.store}</span>
                       {isBest && (
                         <span className="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 uppercase tracking-wide">

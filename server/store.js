@@ -66,6 +66,8 @@ export function serializeUser(user) {
     avatar: user.avatar || '',
     authProvider: user.authProvider || 'local',
     isVerified: Boolean(user.isVerified),
+    telegramChatId: user.telegramChatId || '',
+    telegramUsername: user.telegramUsername || '',
     wishlist: Array.isArray(user.wishlist) ? user.wishlist : [],
     priceAlerts: Array.isArray(user.priceAlerts) ? user.priceAlerts : [],
   };
@@ -143,6 +145,8 @@ export async function createUser({
       avatar: avatar || '',
       authProvider,
       isVerified,
+      telegramChatId: '',
+      telegramUsername: '',
       wishlist: [],
       priceAlerts: [],
       createdAt: now,

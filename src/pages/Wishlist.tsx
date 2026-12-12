@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Heart, Loader2, LogIn, Package, Trash2 } from 'lucide-react';
+import { ExternalLink, Heart, Loader2, LogIn, Trash2 } from 'lucide-react';
+import ProductImage from '../components/ProductImage';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchWishlist, toggleWishlist } from '../lib/api';
 
@@ -86,7 +87,7 @@ export default function Wishlist() {
                 <tr>
                   <th className="px-6 py-4 rounded-tl-2xl">Product</th>
                   <th className="px-6 py-4">Best Price</th>
-                  <th className="px-6 py-4 hidden sm:table-cell">90D Avg</th>
+                  <th className="px-6 py-4 hidden sm:table-cell">Recorded Avg</th>
                   <th className="px-6 py-4 hidden md:table-cell">Best Store</th>
                   <th className="px-6 py-4 text-right rounded-tr-2xl">Actions</th>
                 </tr>
@@ -99,16 +100,12 @@ export default function Wishlist() {
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-4">
                           <div className="h-12 w-12 flex-shrink-0 bg-white border border-border rounded-lg p-1 flex items-center justify-center mix-blend-multiply">
-                            {item.image ? (
-                              <img
-                                src={item.image}
-                                alt={item.title}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-contain"
-                              />
-                            ) : (
-                              <Package className="w-5 h-5 text-text-secondary/50" />
-                            )}
+                            <ProductImage
+                              src={item.image}
+                              alt={item.title}
+                              className="w-full h-full object-contain"
+                              iconClassName="w-5 h-5 text-text-secondary/50"
+                            />
                           </div>
                           <Link
                             to={detailUrl}
@@ -124,7 +121,9 @@ export default function Wishlist() {
                         </span>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap hidden sm:table-cell text-text-secondary">
-                        ₹{item.avgPrice90D.toLocaleString('en-IN')}
+                        {item.avgPrice90D > 0
+                          ? `₹${item.avgPrice90D.toLocaleString('en-IN')}`
+                          : 'Building'}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap hidden md:table-cell">
                         <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-800">

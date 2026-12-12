@@ -41,7 +41,106 @@ const STORE_PATTERNS = [
   { match: (h) => h.includes('nykaa.'), name: 'Nykaa' },
   { match: (h) => h.includes('meesho.'), name: 'Meesho' },
   { match: (h) => h.includes('snapdeal.'), name: 'Snapdeal' },
+  { match: (h) => h.includes('boat-lifestyle.'), name: 'boAt' },
+  { match: (h) => h.includes('bigbasket.'), name: 'BigBasket' },
+  { match: (h) => h.includes('titan.co.in') || h === 'titanworld.com', name: 'Titan' },
+  { match: (h) => h.includes('sangeethamobiles.'), name: 'Sangeetha Mobiles' },
+  { match: (h) => h.includes('poorvika.'), name: 'Poorvika' },
 ];
+
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  apos: "'",
+  copy: '©',
+  euro: '€',
+  gt: '>',
+  hellip: '…',
+  ldquo: '“',
+  lsquo: '‘',
+  lt: '<',
+  mdash: '—',
+  middot: '·',
+  nbsp: ' ',
+  ndash: '–',
+  quot: '"',
+  reg: '®',
+  rdquo: '”',
+  rsquo: '’',
+  trade: '™',
+};
+
+/** Decode common HTML entities and repair scraper text that arrived as UTF-8 decoded as Latin-1. */
+export function sanitizeScrapedText(value) {
+  let text = String(value ?? '');
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    text = text.replace(/&(#(?:x[\da-f]+|\d+)|[a-z][a-z\d]+);/gi, (entity, code) => {
+      if (code[0] === '#') {
+        const isHex = code[1]?.toLowerCase() === 'x';
+        const point = Number.parseInt(code.slice(isHex ? 2 : 1), isHex ? 16 : 10);
+        if (Number.isInteger(point) && point > 0 && point <= 0x10ffff) {
+          try {
+            return String.fromCodePoint(point);
+          } catch {
+            return entity;
+          }
+        }
+        return entity;
+      }
+      return NAMED_HTML_ENTITIES[code.toLowerCase()] ?? entity;
+    });
+  }
+
+  for (let pass = 0; pass < 2 && /[ÃÂâ€]/.test(text); pass += 1) {
+    const repaired = text.replace(/[\u0020-\u00ff]+/g, (segment) => {
+      if (!/[ÃÂâ€]/.test(segment)) return segment;
+      const candidate = Buffer.from(segment, 'latin1').toString('utf8');
+      const markerCount = (value) => (value.match(/[ÃÂâ€]/g) || []).length;
+      return candidate.includes('\uFFFD') || markerCount(candidate) >= markerCount(segment)
+        ? segment
+        : candidate;
+    });
+    if (repaired === text) break;
+    text = repaired;
+  }
+
+  return text
+    .replace(/\u00c2(?=\s|$)/g, '')
+    .replace(/[\u00a0\u200b-\u200d\ufeff]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .normalize('NFC');
+}
+
+export function isExcludedInternationalDomain(rawUrl, storeName = '') {
+  const cleanStore = String(storeName || '').trim().toLowerCase();
+  if (
+    cleanStore &&
+    (/\bdesertcart\b/.test(cleanStore) ||
+      /\bubuy\b/.test(cleanStore) ||
+      /\bmygsm\b/.test(cleanStore) ||
+      /\betoren\b/.test(cleanStore) ||
+      /\.(ae|sa)\b/.test(cleanStore))
+  ) {
+    return true;
+  }
+
+  let host;
+  try {
+    host = new URL(String(rawUrl || '')).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return true;
+  }
+
+  return (
+    host.endsWith('.ae') ||
+    host.endsWith('.sa') ||
+    /(^|\.)mygsm\.me$/.test(host) ||
+    /(^|\.)etoren\.com$/.test(host) ||
+    /(^|\.)desertcart\./.test(host) ||
+    /(^|\.)ubuy\./.test(host)
+  );
+}
 
 const DESKTOP_HEADERS = {
   'User-Agent':
@@ -285,7 +384,7 @@ export function buildAffiliateUrl(rawUrl, store) {
 
 export function parsePrice(raw) {
   if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : null;
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
   }
   const text = String(raw || '').trim();
   if (!text) return null;
@@ -295,11 +394,11 @@ export function parsePrice(raw) {
 
   const numeric = Number(match[1].replace(/,/g, ''));
   if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  return Math.round(numeric * 100) / 100;
+  return Math.round(numeric);
 }
 
 function cleanText(text) {
-  return String(text || '').replace(/\s+/g, ' ').trim();
+  return sanitizeScrapedText(text);
 }
 
 function stripStoreTitleSuffix(title) {
@@ -711,6 +810,112 @@ function extractMetaLayer($) {
   };
 }
 
+export function extractSpecsFromTitle(title = '', _category = '') {
+  const raw = cleanText(title);
+  if (!raw) return {};
+
+  const out = {};
+
+  // Match paired RAM + Storage (e.g., "8GB + 128GB", "16GB RAM, 512GB SSD")
+  const ramExplicit = raw.match(/\b(\d{1,2})\s*GB\s*(?:RAM|Memory|Unified Memory)\b/i);
+  const ramPlusMatch = raw.match(/\b(\d{1,2})\s*GB\s*[+/]\s*(\d{2,4}\s*(?:GB|TB))\b/i);
+  if (ramExplicit) {
+    out.RAM = `${ramExplicit[1]} GB`;
+  } else if (ramPlusMatch) {
+    out.RAM = `${ramPlusMatch[1]} GB`;
+    out.Storage = ramPlusMatch[2].replace(/\s+/g, ' ').toUpperCase();
+  }
+
+  if (!out.Storage) {
+    const storageMatches = Array.from(raw.matchAll(/\b(64|128|256|512|1024)\s*GB\b|\b(1|2|4)\s*TB\b/gi));
+    if (storageMatches.length > 0) {
+      const m = storageMatches[storageMatches.length - 1];
+      out.Storage = m[0].replace(/\s+/g, ' ').toUpperCase();
+    }
+  }
+
+  // Screen / Display size e.g. 6.7-inch, 27", 15.6 inch
+  const displayMatch = raw.match(/\b(\d{1,2}(?:\.\d{1,2})?)\s*(?:-?\s*inch(?:es)?|"|”)\b/i);
+  if (displayMatch) {
+    out.Display = `${displayMatch[1]}"`;
+  }
+
+  // Resolution e.g. 4K UHD, QHD+, FHD+, Full HD
+  const resMatch = raw.match(/\b(4K\s*UHD|4K|UHD|WQHD\+?|QHD\+?|FHD\+?|Full\s*HD|Retina|Liquid Retina|Super Retina XDR|AMOLED|LTPO AMOLED|OLED|IPS)\b/i);
+  if (resMatch) {
+    out.Display = out.Display ? `${out.Display} ${resMatch[1]}` : resMatch[1];
+  }
+
+  // Refresh Rate
+  const hzMatch = raw.match(/\b(60|90|120|144|165|180|240)\s*Hz\b/i);
+  if (hzMatch) {
+    out['Refresh Rate'] = `${hzMatch[1]}Hz`;
+  }
+
+  // Chipset / Processor
+  const cpuMatch = raw.match(
+    /\b(Apple\s*M[1-5](?:\s*(?:Pro|Max|Ultra))?|A1[4-9]\s*(?:Pro\s*)?Bionic|Snapdragon\s+[4678]\s*(?:s\s*)?Gen\s*\d+|Snapdragon\s+\d{3}|Exynos\s+\d{4}[a-z]?|MediaTek\s+Dimensity\s+\d{3,4}[a-z0-9\s]*|Dimensity\s+\d{3,4}[a-z]?|Intel\s*Core\s*(?:Ultra\s*\d+|i[3579](?:-\d{4,5}[A-Z]*)?)|AMD\s*Ryzen\s*[3579]\s*(?:\d{4}[A-Z]*)?)\b/i
+  );
+  if (cpuMatch) {
+    out.Processor = cleanText(cpuMatch[1]);
+  }
+
+  // Battery mAh / Hours
+  const batteryMah = raw.match(/\b([3-9]\d{3})\s*mAh\b/i);
+  const batteryHr = raw.match(/\b(\d{1,3})\s*(?:Hrs?|Hours?)\s*(?:Playback|Battery|Backup)?\b/i);
+  if (batteryMah) {
+    out.Battery = `${batteryMah[1]} mAh`;
+  } else if (batteryHr && Number(batteryHr[1]) <= 120) {
+    out.Battery = `${batteryHr[1]} Hours`;
+  }
+
+  // Connectivity
+  const connTokens = [];
+  if (/\b5G\b/i.test(raw)) connTokens.push('5G');
+  const btMatch = raw.match(/\bBluetooth\s*(?:v?\d(?:\.\d)?)?\b/i);
+  if (btMatch) connTokens.push(cleanText(btMatch[0]));
+  if (/\bANC\b|Active Noise Cancel/i.test(raw)) connTokens.push('Active Noise Cancellation');
+  if (connTokens.length > 0) {
+    out.Connectivity = connTokens.join(', ');
+  }
+
+  return out;
+}
+
+function extractBankOffers($, store) {
+  const containers =
+    store === 'Amazon'
+      ? '#itembox-InstantBankDiscount, #sopp_feature_div, #promoPriceBlockMessage_feature_div, #tradeInInstantSavings'
+      : store === 'Flipkart'
+        ? '._3j4Zjq, .k91u4s, .I\\+eqAE'
+        : '.bank-offer, .offer-list li';
+
+  const seen = new Set();
+  const offers = [];
+  $(containers).each((_i, el) => {
+    if (offers.length >= 4) return;
+    const txt = cleanText($(el).text());
+    if (!txt || txt.length < 12 || txt.length > 220) return;
+    if (!/\b(HDFC|ICICI|SBI|Axis|Kotak|Citibank|HSBC|RBL|American Express|Bank|EMI|Exchange|SuperCoin|Cashback)\b/i.test(txt)) {
+      return;
+    }
+    const bankMatch = txt.match(/\b(HDFC|ICICI|SBI|Axis|Kotak|HSBC|OneCard|No-Cost EMI|Exchange)\b/i);
+    const amountMatch = txt.match(/(?:₹|rs\.?|inr)\s*([\d,]+)/i);
+    const discountValue = amountMatch ? Number(amountMatch[1].replace(/,/g, '')) : 0;
+    const key = txt.slice(0, 80).toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    offers.push({
+      bank: bankMatch ? bankMatch[1] : store,
+      title: txt.slice(0, 140),
+      discountText: discountValue > 0 ? `-₹${discountValue.toLocaleString('en-IN')}` : '',
+      discountValue: Number.isFinite(discountValue) && discountValue > 0 && discountValue <= 50000 ? discountValue : 0,
+      maxDiscount: 0,
+    });
+  });
+  return offers;
+}
+
 // ─── PUBLIC EXTRACTION & SCRAPING API ────────────────────────────────────────
 
 export function parseProductHtml(html, finalUrl, statusCode = 200) {
@@ -749,8 +954,25 @@ export function parseProductHtml(html, finalUrl, statusCode = 200) {
   const images = Array.from(imageSet).filter((u) => /^https?:\/\//i.test(u));
   const image = images[0] || '';
 
-  const specs = { ...(storeCss.specs || {}), ...(jsonLd.specs || {}) };
-  const cappedSpecs = Object.fromEntries(Object.entries(specs).slice(0, 10));
+  const breadcrumbs = cleanText(
+    $('#wayfinding-breadcrumbs_feature_div, .breadcrumb, nav[aria-label="breadcrumb"]').text()
+  );
+  const category = classifyCategory(title, canonicalUrl, breadcrumbs);
+  const normalizedName = buildNormalizedName(title, brand);
+
+  const rawSpecs = { ...(storeCss.specs || {}), ...(jsonLd.specs || {}) };
+  const titleSpecs = extractSpecsFromTitle(title, category);
+  const hasStorageKey = Object.keys(rawSpecs).some((k) => /storage/i.test(k));
+  const hasRamKey = Object.keys(rawSpecs).some((k) => /\bram\b|\bmemory\b/i.test(k) && !/storage/i.test(k));
+  for (const [k, v] of Object.entries(titleSpecs)) {
+    if (k === 'Storage' && hasStorageKey) continue;
+    if (k === 'RAM' && hasRamKey) continue;
+    if (!rawSpecs[k]) {
+      rawSpecs[k] = v;
+    }
+  }
+  const cappedSpecs = Object.fromEntries(Object.entries(rawSpecs).slice(0, 12));
+  const bankOffers = extractBankOffers($, store);
 
   if (!title || price === null) {
     throw new ScrapeError(
@@ -761,12 +983,6 @@ export function parseProductHtml(html, finalUrl, statusCode = 200) {
     );
   }
 
-  const breadcrumbs = cleanText(
-    $('#wayfinding-breadcrumbs_feature_div, .breadcrumb, nav[aria-label="breadcrumb"]').text()
-  );
-  const category = classifyCategory(title, canonicalUrl, breadcrumbs);
-  const normalizedName = buildNormalizedName(title, brand);
-
   return {
     title,
     normalizedName,
@@ -775,6 +991,8 @@ export function parseProductHtml(html, finalUrl, statusCode = 200) {
     image,
     images,
     specs: cappedSpecs,
+    ...(mrp ? { mrp } : {}),
+    ...(bankOffers.length > 0 ? { bankOffers } : {}),
     listing: {
       store,
       url: canonicalUrl,

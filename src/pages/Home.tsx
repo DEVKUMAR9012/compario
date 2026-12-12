@@ -15,6 +15,7 @@ import {
 import ProductCard from '../components/ProductCard';
 import { CATEGORIES } from '../data/categories';
 import { useAuth } from '../contexts/AuthContext';
+import { getCatalogStats, prioritizeRecentProducts } from '../lib/catalogUtils';
 import {
   extractApiError,
   fetchProducts,
@@ -25,10 +26,10 @@ import {
 } from '../lib/api';
 
 const capabilities = [
-  { label: 'Real-time Tracking', icon: Clock3 },
+  { label: 'Scheduled Price Checks', icon: Clock3 },
   { label: 'Price Alerts', icon: BellRing },
-  { label: 'Market Insights', icon: ChartNoAxesCombined },
-  { label: 'Price Prediction', icon: TrendingUp },
+  { label: 'Recorded Price History', icon: ChartNoAxesCombined },
+  { label: 'Price Drop Tracking', icon: TrendingUp },
 ];
 
 export default function Home() {
@@ -47,7 +48,7 @@ export default function Home() {
 
   const { data: recentData } = useQuery({
     queryKey: ['products-recent-home'],
-    queryFn: () => fetchProducts({ limit: 8, sort: 'newest' }),
+    queryFn: () => fetchProducts({ limit: 40, sort: 'newest' }),
     staleTime: 30_000,
   });
 
@@ -58,8 +59,9 @@ export default function Home() {
   });
 
   const wishlistIds = new Set(wishlist.map((w) => w.productId));
-  const categoryCounts = stats?.categoryCounts || {};
-  const recentProducts = recentData?.products || [];
+  const catalogStats = getCatalogStats(stats);
+  const categoryCounts = catalogStats.categoryCounts;
+  const recentProducts = prioritizeRecentProducts(recentData?.products || [], 12);
   const isUrlDetected = looksLikeShoppingUrl(searchTerm);
 
   const submitUrlTrack = async (rawUrl: string) => {
@@ -227,13 +229,12 @@ export default function Home() {
           </div>
         </section>
 
-        {recentProducts.length > 0 && (
-          <section className="mx-auto mt-12 max-w-5xl">
+        <section className="mx-auto mt-12 max-w-5xl">
             <div className="mb-5 flex items-center justify-between">
               <div>
-                <h2 className="text-xl font-bold text-slate-950">Recently Tracked Live Products</h2>
+                <h2 className="text-xl font-bold text-slate-950">Recently Tracked Products</h2>
                 <p className="text-xs text-slate-600">
-                  Real-time prices tracked across Indian online stores
+                  Live store listings and prices saved by product tracking
                 </p>
               </div>
               <Link
@@ -244,17 +245,33 @@ export default function Home() {
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </div>
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-              {recentProducts.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  isWishlisted={wishlistIds.has(product.id)}
-                />
-              ))}
-            </div>
+            {recentProducts.length > 0 ? (
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                {recentProducts.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    isWishlisted={wishlistIds.has(product.id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-slate-200 bg-white px-6 py-10 text-center">
+                <p className="font-semibold text-slate-900">
+                  {recentData ? 'No products have been tracked yet.' : 'Loading tracked products…'}
+                </p>
+                <p className="mt-2 text-sm text-slate-600">
+                  Search live store results or paste a product URL to start a real price history.
+                </p>
+                <Link
+                  to="/search"
+                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-800"
+                >
+                  Search live products <ArrowRight className="h-4 w-4" />
+                </Link>
+              </div>
+            )}
           </section>
-        )}
       </div>
     </div>
   );

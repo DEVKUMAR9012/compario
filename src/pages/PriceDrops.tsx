@@ -4,14 +4,17 @@ import { TrendingDown, Sparkles, Loader2, Search } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchPriceDrops, fetchWishlist } from '../lib/api';
+import { dedupeTrackedPriceDrops } from '../lib/catalogUtils';
 
 export default function PriceDrops() {
   const { user } = useAuth();
 
-  const { data: drops = [], isLoading } = useQuery({
+  const { data: liveDrops = [], isLoading } = useQuery({
     queryKey: ['price-drops'],
     queryFn: () => fetchPriceDrops(24),
   });
+
+  const drops = dedupeTrackedPriceDrops(liveDrops, 40);
 
   const { data: wishlist = [] } = useQuery({
     queryKey: ['wishlist'],
@@ -34,7 +37,7 @@ export default function PriceDrops() {
             Top Price Drops <TrendingDown className="w-8 h-8 text-success" />
           </h1>
           <p className="text-text-secondary text-sm sm:text-base">
-            Tracked products currently priced below their 90-day average across Amazon, Flipkart, Croma, and more.
+            Products priced below their recorded daily best-price average from the last 90 days. A product appears here only after prices have been observed on multiple days.
           </p>
         </div>
         <div className="bg-background border border-border px-4 py-2.5 rounded-xl text-center flex-shrink-0">
@@ -64,7 +67,7 @@ export default function PriceDrops() {
           <TrendingDown className="w-12 h-12 text-text-secondary/40 mb-4" />
           <h2 className="text-lg font-bold text-text-primary mb-2">No price drops recorded yet</h2>
           <p className="text-sm text-text-secondary max-w-md mb-6">
-            Track products from Amazon, Flipkart, Croma, or Reliance Digital and refresh prices as they change—any drops below the 90-day average appear here automatically.
+            Track a product and let price checks build a real history. Drops appear after prices have been recorded on multiple days.
           </p>
           <Link
             to="/search"

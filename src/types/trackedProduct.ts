@@ -1,3 +1,11 @@
+export interface BankOffer {
+  bank: string;
+  title: string;
+  discountText?: string;
+  discountValue?: number;
+  maxDiscount?: number;
+}
+
 export interface StoreListing {
   id?: string;
   store: string;
@@ -16,6 +24,7 @@ export interface StoreListing {
 export interface PriceHistoryPoint {
   price: number;
   store: string;
+  inStock?: boolean;
   recordedAt: string;
 }
 
@@ -29,6 +38,9 @@ export interface TrackedProduct {
   image: string;
   images: string[];
   specs: Record<string, string>;
+  mrp?: number;
+  bankOffers?: BankOffer[];
+  specsUpdatedAt?: string | null;
   listings: StoreListing[];
   lowestPrice: number;
   highestPrice: number;
@@ -39,9 +51,14 @@ export interface TrackedProduct {
   priceHistory: PriceHistoryPoint[];
   addedBy: string;
   trackCount: number;
+  multiStoreSavings?: {
+    amount: number;
+    comparedPrice: number;
+    comparedStore: string;
+    percentage: number;
+  };
   createdAt: string | null;
   updatedAt: string | null;
-  isLegacyDemo?: boolean;
 }
 
 export interface ProductSummary {
@@ -116,10 +133,23 @@ export interface FetchProductsParams {
 
 export interface SearchProductsResponse {
   products: TrackedProduct[];
+  filterOptions?: {
+    brands: { brand: string; count: number }[];
+    stores: { store: string; count: number }[];
+  };
   total: number;
   page: number;
   limit: number;
   totalPages: number;
+}
+
+export interface MultiStoreSavingsProduct extends TrackedProduct {
+  multiStoreSavings: {
+    amount: number;
+    comparedPrice: number;
+    comparedStore: string;
+    percentage: number;
+  };
 }
 
 export interface CatalogStats {
@@ -141,4 +171,75 @@ export interface CompareResponse {
   addedListings: StoreListing[];
   searchedStores: string[];
   warnings: { store: string; reason: string }[];
+}
+
+export interface LiveSearchOffer {
+  store: string;
+  title: string;
+  price: number;
+  url: string;
+  affiliateUrl?: string;
+  image: string;
+  rating: number | null;
+  ratingCount: number | null;
+  shipping: string;
+  seller?: string;
+}
+
+export interface LiveSearchResult {
+  id: string;
+  title: string;
+  brand: string;
+  category: string;
+  store: string;
+  price: number;
+  url: string;
+  affiliateUrl?: string;
+  image: string;
+  rating: number | null;
+  ratingCount: number | null;
+  shipping: string;
+  seller?: string;
+  storeCount: number;
+  offers: LiveSearchOffer[];
+}
+
+export interface LiveSearchResponse {
+  query: string;
+  results: LiveSearchResult[];
+  cached: boolean;
+  source: 'serper';
+  warning?: string;
+}
+
+export interface TrackFallbackPayload {
+  title: string;
+  price: number;
+  store: string;
+  image?: string;
+  brand?: string;
+  shipping?: string;
+  seller?: string;
+  offers?: LiveSearchOffer[];
+}
+
+export interface AlertChannelsResponse {
+  email: {
+    address: string;
+    configured: boolean;
+  };
+  telegram: {
+    chatId: string;
+    username: string;
+    botUsername: string;
+    botConfigured: boolean;
+    connected: boolean;
+  };
+}
+
+export interface TestNotificationResponse {
+  success: boolean;
+  productTitle: string;
+  email: { sent: boolean; simulated?: boolean };
+  telegram: { sent: boolean; simulated?: boolean; error?: string };
 }

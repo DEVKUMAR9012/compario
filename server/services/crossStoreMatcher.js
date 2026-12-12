@@ -5,6 +5,8 @@ import {
   canonicalizeUrl,
   classifyCategory,
   detectStore,
+  isExcludedInternationalDomain,
+  sanitizeScrapedText,
   parsePrice,
 } from './urlScraper.js';
 
@@ -111,14 +113,14 @@ const STOPWORDS_AND_NOISE = new Set([
 ]);
 
 function cleanText(val) {
-  return String(val || '').replace(/\s+/g, ' ').trim();
+  return sanitizeScrapedText(val);
 }
 
 function extractPriceValue(item) {
   if (!item || typeof item !== 'object') return null;
   const raw = item.price ?? item.currentBestPrice ?? item.listing?.price;
   const num = Number(raw);
-  return Number.isFinite(num) && num > 0 ? num : null;
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : null;
 }
 
 function normalizeForTokens(text) {
@@ -570,6 +572,226 @@ const DEFAULT_ADAPTERS = [
   },
 ];
 
+const SERPER_ENDPOINT = 'https://google.serper.dev/shopping';
+const SERPER_CACHE_TTL_MS = 30 * 60 * 1000;
+const SERPER_CACHE_MAX_ENTRIES = 500;
+const serperShoppingCache = new Map();
+
+const STORE_SOURCE_PATTERNS = [
+  [/\bboat(?:\s*lifestyle)?\b/i, 'boAt'],
+  [/\bbig\s*basket\b|\bbigbasket\b/i, 'BigBasket'],
+  [/\btitan\b/i, 'Titan'],
+  [/\bamazon\b|amzn\./i, 'Amazon'],
+  [/\bflipkart\b|fkrt\./i, 'Flipkart'],
+  [/\bcroma\b/i, 'Croma'],
+  [/\breliance\s*digital\b/i, 'Reliance Digital'],
+  [/\bmyntra\b/i, 'Myntra'],
+  [/\bajio\b/i, 'Ajio'],
+  [/\btata\s*cliq\b/i, 'Tata Cliq'],
+  [/\bvijay\s*sales\b/i, 'Vijay Sales'],
+  [/\bjiomart\b/i, 'JioMart'],
+  [/\bnykaa\b/i, 'Nykaa'],
+  [/\bmeesho\b/i, 'Meesho'],
+  [/\bsnapdeal\b/i, 'Snapdeal'],
+  [/\bsangeetha\b/i, 'Sangeetha Mobiles'],
+  [/\bpoorvika\b/i, 'Poorvika'],
+];
+
+function getSerperApiKey() {
+  const key = (process.env.SERPER_API_KEY || '').trim();
+  return key && !key.startsWith('your_') ? key : '';
+}
+
+export function isSerperConfigured() {
+  return Boolean(getSerperApiKey());
+}
+
+export function clearSerperCache() {
+  serperShoppingCache.clear();
+}
+
+export function normalizeStoreName(sourceRaw, canonicalUrl = '') {
+  let detected = 'Online Store';
+  let host = '';
+  if (canonicalUrl) {
+    detected = detectStore(canonicalUrl);
+    try {
+      host = new URL(canonicalUrl).hostname.toLowerCase();
+    } catch {
+      host = '';
+    }
+  }
+
+  const isAggregatorHost =
+    host === 'google.com' ||
+    host.endsWith('.google.com') ||
+    host.endsWith('.google.co.in') ||
+    host.includes('shopping.google.');
+
+  if (!isAggregatorHost && detected && detected !== 'Online Store' && detected !== 'Google') {
+    return detected;
+  }
+
+  const source = cleanText(sourceRaw);
+  for (const [pattern, label] of STORE_SOURCE_PATTERNS) {
+    if (pattern.test(source)) return label;
+  }
+  return source || (isAggregatorHost ? 'Online Store' : detected || 'Online Store');
+}
+
+function parseRatingValue(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0 || num > 5) return null;
+  return Math.round(num * 10) / 10;
+}
+
+function parseRatingCountValue(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const cleaned = typeof raw === 'number' ? raw : Number(String(raw).replace(/[^\d]/g, ''));
+  return Number.isFinite(cleaned) && cleaned > 0 ? Math.round(cleaned) : null;
+}
+
+function cloneSerperItems(items) {
+  const now = new Date();
+  return items.map((item) => ({
+    ...item,
+    lastCheckedAt: now,
+  }));
+}
+
+function pruneAndSetSerperCache(cacheKey, items) {
+  if (serperShoppingCache.size >= SERPER_CACHE_MAX_ENTRIES) {
+    const oldestKey = serperShoppingCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      serperShoppingCache.delete(oldestKey);
+    }
+  }
+  serperShoppingCache.set(cacheKey, {
+    expiresAt: Date.now() + SERPER_CACHE_TTL_MS,
+    items,
+  });
+}
+
+async function fetchSerperShoppingCached(
+  query,
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = SEARCH_TIMEOUT_MS,
+    gl = 'in',
+    hl = 'en',
+    num = 15,
+    bypassCache = false,
+  } = {}
+) {
+  const apiKey = getSerperApiKey();
+  const cleanQuery = cleanText(query);
+  if (!apiKey || !cleanQuery) {
+    return { items: [], cached: false };
+  }
+
+  const safeNum = Math.max(1, Math.min(30, Number(num) || 15));
+  const normKey = cleanQuery.toLowerCase();
+  const cacheKey = gl === 'in' && hl === 'en' ? normKey : `${normKey}|${gl}|${hl}`;
+
+  if (!bypassCache) {
+    const hit = serperShoppingCache.get(cacheKey);
+    if (hit) {
+      if (hit.expiresAt > Date.now()) {
+        return {
+          items: cloneSerperItems(hit.items.slice(0, safeNum)),
+          cached: true,
+        };
+      }
+      serperShoppingCache.delete(cacheKey);
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(SERPER_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': apiKey,
+      },
+      body: JSON.stringify({
+        q: cleanQuery,
+        gl,
+        hl,
+        num: Math.max(safeNum, 15),
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Serper HTTP ${res.status}`);
+    }
+
+    const data = await res.json();
+    const rawItems = Array.isArray(data?.shopping) ? data.shopping : [];
+    const now = new Date();
+    const mapped = [];
+
+    for (const item of rawItems) {
+      const rawUrl = item?.link || item?.product_link || item?.url;
+      const price = parsePrice(item?.extracted_price ?? item?.price);
+      const title = cleanText(item?.title);
+      if (!rawUrl || !title || price === null) continue;
+
+      let canonical;
+      try {
+        canonical = canonicalizeUrl(rawUrl);
+      } catch {
+        continue;
+      }
+      if (isExcludedInternationalDomain(canonical, item?.source)) continue;
+
+      const store = normalizeStoreName(item?.source, canonical);
+      const rawImage = cleanText(item?.imageUrl || item?.thumbnail || '');
+      const image = /^https?:\/\//i.test(rawImage) ? rawImage : '';
+
+      mapped.push({
+        store,
+        title,
+        price,
+        url: canonical,
+        canonicalUrl: canonical,
+        affiliateUrl: buildAffiliateUrl(canonical, store),
+        image,
+        rating: parseRatingValue(item?.rating),
+        ratingCount: parseRatingCountValue(item?.ratingCount ?? item?.reviews),
+        shipping: cleanText(item?.delivery || item?.shipping),
+        seller: cleanText(item?.source),
+        inStock: true,
+        lastCheckedAt: now,
+      });
+    }
+
+    pruneAndSetSerperCache(cacheKey, mapped);
+
+    return {
+      items: cloneSerperItems(mapped.slice(0, safeNum)),
+      cached: false,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Search Google Shopping India via Serper.dev with a 30-minute normalized-query TTL cache.
+ */
+export async function searchSerperShopping(query, options = {}) {
+  const { items, cached } = await fetchSerperShoppingCached(query, options);
+  Object.defineProperty(items, 'cached', {
+    value: cached,
+    enumerable: false,
+    configurable: true,
+  });
+  return items;
+}
+
 async function searchSerpApiShopping(query, { fetchImpl = globalThis.fetch, timeoutMs = SEARCH_TIMEOUT_MS } = {}) {
   const apiKey = (process.env.SERPAPI_KEY || '').trim();
   if (!apiKey || apiKey.startsWith('your_')) return [];
@@ -595,9 +817,8 @@ async function searchSerpApiShopping(query, { fetchImpl = globalThis.fetch, time
       } catch {
         continue;
       }
-      const store = detectStore(canonical) !== 'Online Store'
-        ? detectStore(canonical)
-        : cleanText(item.source) || 'Online Store';
+      if (isExcludedInternationalDomain(canonical, item.source)) continue;
+      const store = normalizeStoreName(item.source, canonical);
       out.push({
         store,
         title,
@@ -637,12 +858,154 @@ const KNOWN_BRANDS = [
   'Logitech', 'Razer', 'Keychron', 'Belkin', 'Crucial',
 ];
 
-function inferBrandFromTitle(title) {
+export function inferBrandFromTitle(title) {
   const lower = String(title || '').toLowerCase();
   for (const b of KNOWN_BRANDS) {
     if (new RegExp(`\\b${b.toLowerCase()}\\b`, 'i').test(lower)) return b;
   }
   return '';
+}
+
+function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit = 16 } = {}) {
+  const dedupedByStoreKey = new Map();
+  for (const item of items) {
+    if (!item?.title || !(item.price > 0) || !item.url) continue;
+    if (isExcludedInternationalDomain(item.canonicalUrl || item.url, item.store)) continue;
+    const brand = inferBrandFromTitle(item.title);
+    const normTitle = buildNormalizedName(item.title, brand);
+    const storeLower = normalizeStoreName(item.store, item.canonicalUrl || item.url).toLowerCase();
+    const key = `${storeLower}::${normTitle || item.canonicalUrl || item.url}`;
+
+    const existing = dedupedByStoreKey.get(key);
+    if (!existing || item.price < existing.price || (!existing.image && item.image)) {
+      const nextBest =
+        !existing || item.price < existing.price ? item : existing;
+      dedupedByStoreKey.set(key, {
+        ...nextBest,
+        image: nextBest.image || existing?.image || '',
+        rating: nextBest.rating ?? existing?.rating ?? null,
+        ratingCount: nextBest.ratingCount ?? existing?.ratingCount ?? null,
+      });
+    }
+  }
+
+  const groups = [];
+  for (const offer of dedupedByStoreKey.values()) {
+    const offerBrand = inferBrandFromTitle(offer.title);
+    const offerCat = classifyCategory(offer.title, offer.canonicalUrl || offer.url, query || category);
+
+    const catLower = cleanText(category).toLowerCase();
+    if (
+      catLower &&
+      catLower !== 'all' &&
+      catLower !== 'accessories' &&
+      catLower !== 'general' &&
+      offerCat.toLowerCase() === 'accessories'
+    ) {
+      continue;
+    }
+
+    const matchingGroup = groups.find((group) => {
+      if (group.offers.some((o) => o.store.toLowerCase() === offer.store.toLowerCase())) {
+        return false;
+      }
+      const evaluation = computeMatchScore(
+        { title: group.title, brand: group.brand, price: group.price },
+        { title: offer.title, brand: offerBrand, price: offer.price }
+      );
+      return evaluation.matched;
+    });
+
+    const offerEntry = {
+      store: offer.store,
+      title: offer.title,
+      price: offer.price,
+      url: offer.url,
+      affiliateUrl: offer.affiliateUrl || buildAffiliateUrl(offer.url, offer.store),
+      image: offer.image || '',
+      rating: offer.rating ?? null,
+      ratingCount: offer.ratingCount ?? null,
+      shipping: offer.shipping || '',
+      seller: offer.seller || '',
+    };
+
+    if (matchingGroup) {
+      matchingGroup.offers.push(offerEntry);
+      matchingGroup.offers.sort((a, b) => a.price - b.price);
+      const cheapest = matchingGroup.offers[0];
+      matchingGroup.price = cheapest.price;
+      matchingGroup.store = cheapest.store;
+      matchingGroup.url = cheapest.url;
+      matchingGroup.affiliateUrl = cheapest.affiliateUrl;
+      matchingGroup.shipping = cheapest.shipping || matchingGroup.shipping;
+      if (!matchingGroup.image && offerEntry.image) matchingGroup.image = offerEntry.image;
+      if (matchingGroup.rating === null && offerEntry.rating !== null) {
+        matchingGroup.rating = offerEntry.rating;
+        matchingGroup.ratingCount = offerEntry.ratingCount;
+      }
+      matchingGroup.storeCount = matchingGroup.offers.length;
+    } else {
+      const idSource = offer.canonicalUrl || offer.url || offer.title;
+      groups.push({
+        id: Buffer.from(idSource).toString('base64url').slice(0, 24),
+        title: offer.title,
+        brand: offerBrand,
+        category: offerCat,
+        store: offer.store,
+        price: offer.price,
+        url: offer.url,
+        affiliateUrl: offerEntry.affiliateUrl,
+        image: offer.image || '',
+        rating: offer.rating ?? null,
+        ratingCount: offer.ratingCount ?? null,
+        shipping: offer.shipping || '',
+        seller: offer.seller || '',
+        storeCount: 1,
+        offers: [offerEntry],
+      });
+    }
+  }
+
+  return groups.slice(0, Math.max(1, Math.min(30, Number(limit) || 15)));
+}
+
+/**
+ * Search live Indian shopping catalog via Serper.dev and group/deduplicate matching store offers.
+ */
+export async function searchLiveShoppingCatalog(query, options = {}) {
+  const cleanQuery = cleanText(query);
+  if (!cleanQuery) {
+    return {
+      query: '',
+      results: [],
+      cached: false,
+      source: 'serper',
+    };
+  }
+
+  if (!isSerperConfigured()) {
+    return {
+      query: cleanQuery,
+      results: [],
+      cached: false,
+      source: 'serper',
+      warning: 'SERPER_API_KEY is not configured.',
+    };
+  }
+
+  const { items, cached } = await fetchSerperShoppingCached(cleanQuery, options);
+  const results = dedupeAndGroupCatalogOffers(items, {
+    query: cleanQuery,
+    category: options.category,
+    limit: options.limit ?? 15,
+  });
+
+  return {
+    query: cleanQuery,
+    results,
+    cached,
+    source: 'serper',
+  };
 }
 
 async function runStoreAdapters(
@@ -676,7 +1039,12 @@ async function runStoreAdapters(
   settled.forEach((outcome, idx) => {
     const label = idx < selectedAdapters.length ? selectedAdapters[idx].store : 'Google Shopping';
     if (outcome.status === 'fulfilled' && Array.isArray(outcome.value)) {
-      candidates.push(...outcome.value);
+      candidates.push(
+        ...outcome.value.filter((candidate) => {
+          const url = candidate?.canonicalUrl || candidate?.url;
+          return Boolean(url) && !isExcludedInternationalDomain(url);
+        })
+      );
     } else if (outcome.status === 'rejected') {
       warnings.push({
         store: label,
@@ -698,64 +1066,103 @@ export async function findCrossStoreMatches(product, options = {}) {
 
   const query = buildSearchQuery(product);
   if (!query) {
-    return { matches: [], searchedStores: [], warnings: [{ store: 'All', reason: 'Empty search query' }] };
+    return { matches: [], searchedStores: [], warnings: [{ store: 'All', reason: 'Empty search query' }], enrichedImage: '' };
   }
 
   const existingStores = new Set(
     (Array.isArray(product?.listings) ? product.listings : [])
-      .map((l) => String(l.store || '').trim().toLowerCase())
+      .filter((listing) => !isExcludedInternationalDomain(listing.canonicalUrl || listing.url))
+      .map((listing) => normalizeStoreName(listing.store, listing.canonicalUrl || listing.url).toLowerCase())
       .filter(Boolean)
   );
 
-  const selectedAdapters = includeExistingStores
-    ? adapters
-    : adapters.filter((a) => !existingStores.has(a.store.toLowerCase()));
+  let candidates = [];
+  let searchedStores = [];
+  let warnings = [];
 
-  const { candidates, searchedStores, warnings } = await runStoreAdapters(
-    query,
-    selectedAdapters,
-    { fetchImpl, timeoutMs }
-  );
+  if (isSerperConfigured() && !options.adaptersOnly) {
+    try {
+      const serperResult = await fetchSerperShoppingCached(query, { fetchImpl, timeoutMs });
+      if (serperResult.items.length > 0) {
+        candidates = serperResult.items;
+        searchedStores = Array.from(
+          new Set(['Google Shopping (Serper)', ...serperResult.items.map((item) => item.store).filter(Boolean)])
+        );
+      }
+    } catch (err) {
+      warnings.push({
+        store: 'Google Shopping (Serper)',
+        reason: err?.message || 'Serper search failed',
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    const selectedAdapters = includeExistingStores
+      ? adapters
+      : adapters.filter((a) => !existingStores.has(a.store.toLowerCase()));
+
+    const fallback = await runStoreAdapters(
+      query,
+      selectedAdapters,
+      { fetchImpl, timeoutMs }
+    );
+    candidates = fallback.candidates;
+    searchedStores = fallback.searchedStores;
+    warnings = [...warnings, ...fallback.warnings];
+  }
 
   // Keep highest-scoring matched candidate per store
   const bestByStore = new Map();
   for (const cand of candidates) {
-    const storeKey = String(cand.store || '').toLowerCase();
+    let canonical;
+    try {
+      canonical = canonicalizeUrl(cand.canonicalUrl || cand.url);
+    } catch {
+      continue;
+    }
+    if (isExcludedInternationalDomain(canonical, cand.store)) continue;
+    const normalizedStore = normalizeStoreName(cand.store, canonical);
+    const storeKey = normalizedStore.toLowerCase();
     if (!includeExistingStores && existingStores.has(storeKey)) continue;
 
     const evaluation = computeMatchScore(product, cand);
     if (!evaluation.matched) continue;
 
     const existingBest = bestByStore.get(storeKey);
-    if (!existingBest || evaluation.score > existingBest.matchScore) {
-      let canonical;
-      try {
-        canonical = canonicalizeUrl(cand.canonicalUrl || cand.url);
-      } catch {
-        continue;
-      }
+    if (!existingBest || evaluation.score > existingBest.matchScore || (!existingBest.image && cand.image)) {
+      const nextCand = !existingBest || evaluation.score > existingBest.matchScore ? cand : existingBest;
       bestByStore.set(storeKey, {
-        store: cand.store,
-        url: canonical,
-        canonicalUrl: canonical,
-        affiliateUrl: buildAffiliateUrl(canonical, cand.store),
-        price: cand.price,
-        currency: cand.currency || 'INR',
-        inStock: cand.inStock !== false,
-        seller: cand.seller || '',
-        shipping: cand.shipping || '',
-        lastCheckedAt: cand.lastCheckedAt || new Date(),
-        matchScore: evaluation.score,
+        store: normalizeStoreName(nextCand.store, canonical),
+        url: canonical === (nextCand.canonicalUrl || nextCand.url) ? canonical : nextCand.url,
+        canonicalUrl: nextCand.canonicalUrl || canonical,
+        affiliateUrl: buildAffiliateUrl(nextCand.canonicalUrl || canonical, nextCand.store),
+        price: nextCand.price,
+        currency: nextCand.currency || 'INR',
+        inStock: nextCand.inStock !== false,
+        seller: nextCand.seller || '',
+        shipping: nextCand.shipping || '',
+        image: nextCand.image || existingBest?.image || '',
+        lastCheckedAt: nextCand.lastCheckedAt || new Date(),
+        matchScore: Math.max(evaluation.score, existingBest?.matchScore || 0),
       });
     }
   }
 
-  const matches = Array.from(bestByStore.values()).map(({ matchScore: _score, ...listing }) => listing);
+  const rankedMatches = Array.from(bestByStore.values()).sort((a, b) => b.matchScore - a.matchScore);
+  const topImage = rankedMatches.map((m) => cleanText(m.image)).find(Boolean) || '';
+  const enrichedImage = !cleanText(product?.image) ? topImage : '';
+  if (enrichedImage && product && typeof product === 'object') {
+    product.image = enrichedImage;
+  }
+
+  const matches = rankedMatches.map(({ matchScore: _score, ...listing }) => listing);
 
   return {
     matches,
     searchedStores,
     warnings,
+    ...(enrichedImage ? { enrichedImage } : {}),
   };
 }
 
@@ -773,11 +1180,35 @@ export async function discoverLiveProducts(
   const effectiveQuery =
     cleanText(rawQuery) || CATEGORY_SEARCH_DEFAULTS[catLower] || (catLower && catLower !== 'all' ? catLower : 'popular electronics');
 
-  const { candidates, searchedStores, warnings } = await runStoreAdapters(
-    effectiveQuery,
-    adapters,
-    { fetchImpl, timeoutMs }
-  );
+  let candidates = [];
+  let searchedStores = [];
+  let warnings = [];
+
+  if (isSerperConfigured()) {
+    try {
+      const serperRes = await fetchSerperShoppingCached(effectiveQuery, { fetchImpl, timeoutMs });
+      if (serperRes.items.length > 0) {
+        candidates = serperRes.items;
+        searchedStores = Array.from(new Set(serperRes.items.map((i) => i.store).filter(Boolean)));
+      }
+    } catch (err) {
+      warnings.push({
+        store: 'Google Shopping (Serper)',
+        reason: err?.message || 'Serper discovery failed',
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    const adapterRes = await runStoreAdapters(
+      effectiveQuery,
+      adapters,
+      { fetchImpl, timeoutMs }
+    );
+    candidates = adapterRes.candidates;
+    searchedStores = adapterRes.searchedStores;
+    warnings = [...warnings, ...adapterRes.warnings];
+  }
 
   const safeLimit = Math.max(1, Math.min(40, Number(limit) || 16));
   const discovered = [];
@@ -786,6 +1217,7 @@ export async function discoverLiveProducts(
   for (const cand of candidates) {
     if (discovered.length >= safeLimit) break;
     if (!cand?.title || !(cand.price > 0) || !cand.canonicalUrl) continue;
+    if (isExcludedInternationalDomain(cand.canonicalUrl, cand.store)) continue;
     if (seenUrls.has(cand.canonicalUrl)) continue;
     seenUrls.add(cand.canonicalUrl);
 
@@ -816,7 +1248,7 @@ export async function discoverLiveProducts(
       image: cand.image || '',
       images: cand.image ? [cand.image] : [],
       listing: {
-        store: cand.store,
+        store: normalizeStoreName(cand.store, cand.canonicalUrl),
         url: cand.canonicalUrl,
         canonicalUrl: cand.canonicalUrl,
         price: cand.price,

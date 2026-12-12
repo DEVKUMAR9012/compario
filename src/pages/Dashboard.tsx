@@ -14,8 +14,11 @@ import {
   BellRing,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import ProductImage from '../components/ProductImage';
+import { dedupeTrackedPriceDrops } from '../lib/catalogUtils';
 import {
   deleteAlert,
+  fetchMultiStoreSavings,
   fetchDashboardSummary,
   fetchPriceDrops,
 } from '../lib/api';
@@ -30,10 +33,18 @@ export default function Dashboard() {
     enabled: Boolean(user),
   });
 
-  const { data: publicDrops = [] } = useQuery({
+  const { data: publicDrops = [], isLoading: publicDropsLoading } = useQuery({
     queryKey: ['price-drops-preview'],
     queryFn: () => fetchPriceDrops(4),
     enabled: !user,
+  });
+
+  const { data: multiStoreSavings = [] } = useQuery({
+    queryKey: ['multi-store-savings'],
+    queryFn: () => fetchMultiStoreSavings(4),
+    enabled: user
+      ? !summaryLoading && (summary?.recentDrops.length || 0) === 0
+      : !publicDropsLoading && publicDrops.length === 0,
   });
 
   const deleteMutation = useMutation({
@@ -44,7 +55,9 @@ export default function Dashboard() {
     },
   });
 
-  const recentDrops = user ? summary?.recentDrops || [] : publicDrops;
+  const rawDrops = user ? summary?.recentDrops || [] : publicDrops;
+  const recentDrops = dedupeTrackedPriceDrops(rawDrops, 4);
+  const dashboardPriceProducts = recentDrops.length > 0 ? recentDrops : multiStoreSavings;
   const alerts = summary?.alerts || [];
   const wishlistItems = summary?.wishlist || [];
 
@@ -160,16 +173,12 @@ export default function Dashboard() {
                         className="flex items-center gap-4 p-3 hover:bg-background rounded-xl transition-colors"
                       >
                         <div className="w-16 h-16 bg-white border border-border rounded-lg p-2 flex items-center justify-center mix-blend-multiply flex-shrink-0">
-                          {p?.image ? (
-                            <img
-                              src={p.image}
-                              alt={p.title}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-contain"
-                            />
-                          ) : (
-                            <Package className="w-6 h-6 text-text-secondary/40" />
-                          )}
+                          <ProductImage
+                            src={p?.image}
+                            alt={p?.title || 'Tracked Product'}
+                            className="w-full h-full object-contain"
+                            iconClassName="w-6 h-6 text-text-secondary/40"
+                          />
                         </div>
                         <div className="flex-1 min-w-0">
                           <Link
@@ -219,42 +228,40 @@ export default function Dashboard() {
             {/* Recent Price Drops */}
             <div className="bg-surface border border-border rounded-2xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-6">
-                <h2 className="text-lg font-bold text-text-primary">Recent Price Drops</h2>
+                <h2 className="text-lg font-bold text-text-primary">
+                  {recentDrops.length > 0 ? 'Recent Price Drops' : 'Top Multi-Store Savings'}
+                </h2>
                 <Link
-                  to="/drops"
+                  to={recentDrops.length > 0 ? '/drops' : '/search'}
                   className="text-sm font-medium text-emerald-700 hover:underline flex items-center gap-1"
                 >
-                  <span>View All</span>
+                  <span>{recentDrops.length > 0 ? 'View All' : 'Compare Prices'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
-              {recentDrops.length === 0 ? (
+              {dashboardPriceProducts.length === 0 ? (
                 <div className="py-8 text-center text-sm text-text-secondary">
-                  No price drops recorded yet.{' '}
+                  No verified multi-store savings are available yet.{' '}
                   <Link to="/search" className="text-emerald-700 font-medium hover:underline">
-                    Track a product URL
+                    Search for a product
                   </Link>{' '}
-                  to start monitoring drops.
+                  to compare current store prices.
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {recentDrops.map((product) => (
+                  {dashboardPriceProducts.map((product) => (
                     <Link
                       key={product.id}
                       to={`/product/${product.slug || product.id}`}
                       className="flex items-center gap-4 p-3 hover:bg-background rounded-xl transition-colors group"
                     >
                       <div className="w-16 h-16 bg-white border border-border rounded-lg p-2 flex items-center justify-center mix-blend-multiply flex-shrink-0">
-                        {product.image ? (
-                          <img
-                            src={product.image}
-                            alt={product.title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-contain"
-                          />
-                        ) : (
-                          <Package className="w-6 h-6 text-text-secondary/40" />
-                        )}
+                        <ProductImage
+                          src={product.image}
+                          alt={product.title}
+                          className="w-full h-full object-contain"
+                          iconClassName="w-6 h-6 text-text-secondary/40"
+                        />
                       </div>
                       <div className="flex-1 min-w-0">
                         <span className="text-xs font-semibold text-text-secondary uppercase">
@@ -267,21 +274,32 @@ export default function Dashboard() {
                           <span className="font-bold text-text-primary">
                             ₹{product.currentBestPrice.toLocaleString('en-IN')}
                           </span>
-                          {product.avgPrice90D > product.currentBestPrice && (
+                          {product.multiStoreSavings ? (
+                            <span className="text-xs text-emerald-700">
+                              ₹{product.multiStoreSavings.amount.toLocaleString('en-IN')} less than{' '}
+                              {product.multiStoreSavings.comparedStore}
+                            </span>
+                          ) : product.avgPrice90D > product.currentBestPrice ? (
                             <span className="text-xs text-text-secondary line-through">
                               ₹{product.avgPrice90D.toLocaleString('en-IN')}
                             </span>
-                          )}
+                          ) : null}
                         </div>
                       </div>
                       <div className="flex flex-col items-end flex-shrink-0">
-                        {product.priceDropPercentage > 0 && (
+                        {product.multiStoreSavings ? (
+                          <span className="flex items-center gap-0.5 text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded mb-1">
+                            Save {product.multiStoreSavings.percentage}%
+                          </span>
+                        ) : product.priceDropPercentage > 0 ? (
                           <span className="flex items-center gap-0.5 text-xs font-bold text-success bg-success/10 px-2 py-0.5 rounded mb-1">
                             <TrendingDown className="w-3 h-3 stroke-[3]" /> {product.priceDropPercentage}%
                           </span>
-                        )}
+                        ) : null}
                         <span className="text-xs text-text-secondary">
-                          {product.currentBestStore || 'Best'}
+                          {product.multiStoreSavings
+                            ? `Best at ${product.currentBestStore}`
+                            : product.currentBestStore || 'Best'}
                         </span>
                       </div>
                     </Link>
@@ -320,16 +338,12 @@ export default function Dashboard() {
                       className="flex items-center gap-3 p-3 rounded-xl border border-border hover:border-emerald-300 hover:bg-background/50 transition-all group"
                     >
                       <div className="w-14 h-14 bg-white border border-border rounded-lg p-1.5 flex items-center justify-center mix-blend-multiply flex-shrink-0">
-                        {item.image ? (
-                          <img
-                            src={item.image}
-                            alt={item.title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-contain"
-                          />
-                        ) : (
-                          <Package className="w-5 h-5 text-text-secondary/40" />
-                        )}
+                        <ProductImage
+                          src={item.image}
+                          alt={item.title}
+                          className="w-full h-full object-contain"
+                          iconClassName="w-5 h-5 text-text-secondary/40"
+                        />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="text-sm font-semibold text-text-primary line-clamp-1 group-hover:text-emerald-700 transition-colors">

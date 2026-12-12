@@ -13,18 +13,90 @@ process.env.NODE_ENV = 'test';
 
 const {
   buildSearchQuery,
+  clearSerperCache,
   computeMatchScore,
   discoverLiveProducts,
   findCrossStoreMatches,
+  isSerperConfigured,
+  normalizeStoreName,
   MATCH_THRESHOLD,
   parseAmazonSearchHtml,
   parseCromaSearchHtml,
   parseFlipkartSearchHtml,
   parseRelianceSearchHtml,
+  searchLiveShoppingCatalog,
+  searchSerperShopping,
 } = await import('../services/crossStoreMatcher.js');
 const productStore = await import('../productStore.js');
 const { createProductsRouter } = await import('../routes/products.js');
-const { parseProductHtml } = await import('../services/urlScraper.js');
+const {
+  isExcludedInternationalDomain,
+  parseProductHtml,
+  parsePrice,
+  sanitizeScrapedText,
+  ScrapeError,
+} = await import('../services/urlScraper.js');
+
+test('scraped text, INR prices, and Indian store labels are normalized', () => {
+  assert.equal(sanitizeScrapedText('AllÂ'), 'All');
+  assert.equal(sanitizeScrapedText('FranÃ§ais &amp; &#8377;'), 'Français & ₹');
+  assert.equal(parsePrice('₹1,234.94'), 1235);
+  assert.equal(parsePrice(1299.17), 1299);
+  assert.equal(normalizeStoreName('boat-lifestyle.com', 'https://www.boat-lifestyle.com/item'), 'boAt');
+  assert.equal(normalizeStoreName('bigbasket.com', 'https://www.bigbasket.com/item'), 'BigBasket');
+  assert.equal(normalizeStoreName('Titan', 'https://www.titan.co.in/item'), 'Titan');
+  for (const url of [
+    'https://shop.example.ae/item',
+    'https://shop.example.sa/item',
+    'https://mygsm.me/item',
+    'https://etoren.com/item',
+    'https://www.desertcart.in/item',
+    'https://www.ubuy.com/item',
+  ]) {
+    assert.equal(isExcludedInternationalDomain(url), true, url);
+  }
+  assert.equal(isExcludedInternationalDomain('https://www.flipkart.com/item'), false);
+});
+
+test('cross-store matching excludes international import domains', async () => {
+  const product = {
+    title: 'Apple iPhone 16 128GB Black',
+    brand: 'Apple',
+    category: 'Smartphones',
+    listings: [],
+  };
+  const result = await findCrossStoreMatches(product, {
+    adaptersOnly: true,
+    adapters: [
+      {
+        store: 'Desertcart',
+        search: async () => [
+          {
+            title: 'Apple iPhone 16 128GB Black',
+            price: 62000,
+            store: 'Desertcart',
+            url: 'https://www.desertcart.in/products/iphone',
+            canonicalUrl: 'https://www.desertcart.in/products/iphone',
+          },
+        ],
+      },
+      {
+        store: 'Flipkart',
+        search: async () => [
+          {
+            title: 'Apple iPhone 16 128GB Black',
+            price: 65000,
+            store: 'Flipkart',
+            url: 'https://www.flipkart.com/iphone',
+            canonicalUrl: 'https://www.flipkart.com/iphone',
+          },
+        ],
+      },
+    ],
+  });
+
+  assert.deepEqual(result.matches.map((listing) => listing.store), ['Flipkart']);
+});
 
 const AMAZON_SEARCH_HTML = `
 <html><body>
@@ -415,4 +487,242 @@ test('Deduplication merges cross-store listings into one TrackedProduct and endp
   assert.equal(discovered.items.length, 1);
   assert.equal(discovered.items[0].category, 'Laptops');
   assert.equal(discovered.items[0].brand, 'Apple');
+});
+
+test('Serper Google Shopping integration: 30m TTL cache, store mapping, image enrichment, live catalog, and track fallback', async (t) => {
+  const prevKey = process.env.SERPER_API_KEY;
+  process.env.SERPER_API_KEY = 'unit-test-serper-key';
+  clearSerperCache();
+
+  t.after(() => {
+    clearSerperCache();
+    if (prevKey === undefined) {
+      delete process.env.SERPER_API_KEY;
+    } else {
+      process.env.SERPER_API_KEY = prevKey;
+    }
+  });
+
+  assert.equal(isSerperConfigured(), true);
+
+  let serperFetchCount = 0;
+  let lastRequestHeaders = null;
+  let lastRequestBody = null;
+
+  const mockSerperResponse = {
+    shopping: [
+      {
+        title: 'Apple iPhone 15 (128 GB) - Black',
+        source: 'Amazon.in',
+        link: 'https://www.amazon.in/dp/B0CHX2F5QT?tag=demo-21',
+        price: '₹59,900',
+        delivery: 'Free delivery',
+        imageUrl: 'https://m.media-amazon.com/images/I/iphone15.jpg',
+        rating: 4.6,
+        ratingCount: '2,340',
+      },
+      {
+        title: 'Apple iPhone 15 (Black, 128 GB)',
+        source: 'Flipkart',
+        link: 'https://www.google.com/shopping/product/123456789?gl=in',
+        price: '₹58,499',
+        delivery: 'Free delivery by Tomorrow',
+        thumbnail: 'https://rukminim2.flixcart.com/image/iphone15.jpg',
+        rating: 4.5,
+        ratingCount: 1850,
+      },
+      {
+        title: 'Apple iPhone 15 (Black, 128 GB)',
+        source: 'Flipkart - RetailNet',
+        link: 'https://www.flipkart.com/apple-iphone-15-black-128-gb/p/itm15128?otracker=search',
+        price: '₹58,999',
+        thumbnail: 'https://rukminim2.flixcart.com/image/iphone15-dup.jpg',
+      },
+      {
+        title: 'Apple iPhone 15 (128GB, Black)',
+        source: 'Croma',
+        link: 'https://www.croma.com/apple-iphone-15-128gb-black/p/300700',
+        price: '₹59,490',
+        imageUrl: 'https://media.croma.com/image/iphone15.jpg',
+      },
+      {
+        title: 'Spigen Back Cover Case for Apple iPhone 15',
+        source: 'Amazon.in',
+        link: 'https://www.amazon.in/dp/B0CASE1500',
+        price: '₹899',
+        imageUrl: 'https://m.media-amazon.com/images/I/case.jpg',
+      },
+    ],
+  };
+
+  const mockFetch = async (url, init = {}) => {
+    if (String(url).includes('google.serper.dev/shopping')) {
+      serperFetchCount += 1;
+      lastRequestHeaders = init.headers || {};
+      lastRequestBody = JSON.parse(String(init.body || '{}'));
+      return new Response(JSON.stringify(mockSerperResponse), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('', { status: 404 });
+  };
+
+  // 1. searchSerperShopping parses items and normalizes store names cleanly
+  const firstItems = await searchSerperShopping('Apple iPhone 15 128GB', { fetchImpl: mockFetch });
+  assert.equal(serperFetchCount, 1);
+  assert.equal(lastRequestHeaders['X-API-Key'], 'unit-test-serper-key');
+  assert.deepEqual(lastRequestBody, { q: 'Apple iPhone 15 128GB', gl: 'in', hl: 'en', num: 15 });
+  assert.equal(firstItems.cached, false);
+  assert.equal(firstItems.length, 5);
+  assert.equal(firstItems[0].store, 'Amazon');
+  assert.equal(firstItems[0].price, 59900);
+  assert.equal(firstItems[0].rating, 4.6);
+  assert.equal(firstItems[0].ratingCount, 2340);
+  assert.equal(firstItems[1].store, 'Flipkart');
+  assert.equal(firstItems[1].image, 'https://rukminim2.flixcart.com/image/iphone15.jpg');
+
+  // 2. Normalized lowercase query hits 30m in-memory cache without re-fetching Serper
+  const secondItems = await searchSerperShopping('  apple iphone 15 128gb  ', { fetchImpl: mockFetch });
+  assert.equal(serperFetchCount, 1);
+  assert.equal(secondItems.cached, true);
+  assert.equal(secondItems.length, 5);
+
+  // 3. findCrossStoreMatches prefers Serper first & enriches missing product.image
+  const partialProduct = {
+    title: 'Apple iPhone 15 (128 GB) - Black',
+    brand: 'Apple',
+    currentBestPrice: 60500,
+    image: '',
+    listings: [
+      { store: 'Reliance Digital', url: 'https://www.reliancedigital.in/iphone-15/p/123', price: 60500 },
+    ],
+  };
+  const matched = await findCrossStoreMatches(partialProduct, { fetchImpl: mockFetch });
+  assert.equal(serperFetchCount, 1); // reused cache!
+  assert.equal(matched.matches.length, 3); // Amazon, Flipkart, Croma (accessory blocked)
+  assert.equal(matched.enrichedImage, 'https://m.media-amazon.com/images/I/iphone15.jpg');
+  assert.equal(partialProduct.image, 'https://m.media-amazon.com/images/I/iphone15.jpg');
+
+  // 4. findCrossStoreMatches falls back cleanly to direct adapters if Serper fails
+  clearSerperCache();
+  const fallbackMatch = await findCrossStoreMatches(
+    {
+      title: 'Apple iPhone 16 (128 GB) - Black',
+      brand: 'Apple',
+      currentBestPrice: 69999,
+      listings: [{ store: 'Amazon', url: 'https://www.amazon.in/dp/B0CHX1W1XY', price: 69999 }],
+    },
+    {
+      fetchImpl: async (url) => {
+        if (String(url).includes('google.serper.dev')) {
+          return new Response('Rate limited', { status: 429 });
+        }
+        if (String(url).includes('croma.com')) {
+          return new Response(CROMA_SEARCH_HTML, { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      },
+    }
+  );
+  assert.equal(fallbackMatch.matches.length, 1);
+  assert.equal(fallbackMatch.matches[0].store, 'Croma');
+  assert.ok(fallbackMatch.warnings.some((w) => w.store === 'Google Shopping (Serper)'));
+
+  // 5. searchLiveShoppingCatalog deduplicates & groups matching offers into unified cards
+  clearSerperCache();
+  const catalog1 = await searchLiveShoppingCatalog('Apple iPhone 15 128GB', { fetchImpl: mockFetch });
+  assert.equal(catalog1.source, 'serper');
+  assert.equal(catalog1.cached, false);
+  // 2 distinct grouped items: iPhone 15 (Flipkart + Amazon + Croma) and Spigen Case
+  assert.equal(catalog1.results.length, 2);
+  const iphoneCard = catalog1.results.find((r) => r.title.includes('iPhone 15') && !r.title.includes('Case'));
+  assert.ok(iphoneCard);
+  assert.equal(iphoneCard.store, 'Flipkart');
+  assert.equal(iphoneCard.price, 58499);
+  assert.equal(iphoneCard.storeCount, 3);
+  assert.equal(iphoneCard.offers.length, 3);
+
+  const catalog2 = await searchLiveShoppingCatalog('apple iphone 15 128gb', { fetchImpl: mockFetch });
+  assert.equal(catalog2.cached, true);
+
+  // 6. Router endpoints: GET /live-search + POST /track-from-search fallback on SCRAPE_BLOCKED
+  const app = express();
+  app.use(express.json());
+  app.use(cookieParser());
+  app.use(
+    '/api/products',
+    createProductsRouter({
+      scraper: async () => {
+        throw new ScrapeError(
+          'Flipkart blocked automated access with an anti-bot or CAPTCHA check.',
+          'SCRAPE_BLOCKED',
+          422,
+          { store: 'Flipkart' }
+        );
+      },
+      matcher: async (prod) => findCrossStoreMatches(prod, { fetchImpl: mockFetch }),
+      liveSearcher: (q, opts) => searchLiveShoppingCatalog(q, { ...opts, fetchImpl: mockFetch }),
+    })
+  );
+
+  const srv = await new Promise((resolve) => {
+    const s = http.createServer(app);
+    s.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const apiBase = `http://127.0.0.1:${srv.address().port}`;
+  t.after(async () => {
+    await new Promise((r) => srv.close(r));
+  });
+
+  const missingQ = await fetch(`${apiBase}/api/products/live-search`);
+  assert.equal(missingQ.status, 400);
+
+  const liveRes = await fetch(`${apiBase}/api/products/live-search?q=${encodeURIComponent('Apple iPhone 15 128GB')}`);
+  assert.equal(liveRes.status, 200);
+  const liveBody = await liveRes.json();
+  assert.equal(liveBody.source, 'serper');
+  assert.equal(liveBody.cached, true);
+  assert.equal(liveBody.results.length, 2);
+
+  // Blocked scrape gracefully saves using Serper fallback metadata + grouped offers
+  const trackRes = await fetch(`${apiBase}/api/products/track-from-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: 'https://www.flipkart.com/apple-iphone-15-black-128-gb/p/itm15128',
+      fallbackProduct: {
+        title: iphoneCard.title,
+        price: iphoneCard.price,
+        store: iphoneCard.store,
+        image: iphoneCard.image,
+        brand: iphoneCard.brand,
+        shipping: iphoneCard.shipping,
+        offers: iphoneCard.offers,
+      },
+      autoCompare: true,
+    }),
+  });
+  assert.equal(trackRes.status, 200);
+  const trackBody = await trackRes.json();
+  assert.equal(trackBody.fallbackUsed, true);
+  assert.equal(trackBody.product.title, iphoneCard.title);
+  assert.equal(trackBody.product.currentBestPrice, 58499);
+  assert.ok(trackBody.product.image);
+  assert.ok(trackBody.product.listings.length >= 3);
+
+  // SSRF still blocked even if fallbackProduct is provided
+  const ssrfRes = await fetch(`${apiBase}/api/products/track-from-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: 'http://127.0.0.1:8080/internal',
+      fallbackProduct: {
+        title: 'Internal SSRF Test',
+        price: 1000,
+        store: 'Amazon',
+      },
+    }),
+  });
+  assert.equal(ssrfRes.status, 400);
 });

@@ -1,32 +1,26 @@
-# React + TypeScript + Vite
+# Compario
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Compario compares live product listings from Indian retailers, tracks prices over time, and sends price alerts. Product results come from live retailer search or URLs users choose to track; the app does not ship with a sample product catalog.
 
-Currently, two official plugins are available:
+## Live data
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- Live shopping search uses Serper.dev when `SERPER_API_KEY` is set in `server/.env`.
+- Store adapters can also search retailer pages directly when available.
+- A tracked product starts with its first observed prices. Price trends and drops are shown after price checks have recorded observations on multiple days.
+- The price monitor checks tracked listings every six hours by default.
+- `npm run sync:catalog` fetches and saves current results for the configured category searches.
 
-## React Compiler
+## Run locally
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+1. Install dependencies with `npm install`.
+2. Copy `server/.env.example` to `server/.env` and set your MongoDB URI, a private JWT secret, and a Serper API key for live shopping search.
+3. Start the API in one terminal with `npm run server`.
+4. Start the web app in another terminal with `npm run dev`.
 
-## Expanding the Oxlint configuration
+Google sign-in and email delivery need their corresponding credentials in `server/.env`. Local product tracking can use the development file store when MongoDB is unavailable; production requires a working MongoDB connection.
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+## Useful commands
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+- `npm run build` — build the web app
+- `npm run lint` — lint project files
+- `npm run sync:catalog` — fetch live category listings and store them for browsing

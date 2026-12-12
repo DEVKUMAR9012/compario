@@ -232,7 +232,15 @@ export default function Navbar() {
             <Link to="/wishlist" className="p-2 text-text-secondary hover:text-primary hover:bg-primary/5 rounded-full transition-colors hidden sm:block" title="Wishlist">
               <Heart className="w-5 h-5" />
             </Link>
-            <Link to="/dashboard" className="p-2 text-text-secondary hover:text-primary hover:bg-primary/5 rounded-full transition-colors" title="Alerts & Dashboard">
+            <Link
+              to="/dashboard"
+              className={`p-2 rounded-full transition-colors ${
+                location.pathname === '/dashboard'
+                  ? 'text-emerald-700 bg-emerald-50'
+                  : 'text-text-secondary hover:text-emerald-700 hover:bg-emerald-50'
+              }`}
+              title="Alerts & Dashboard"
+            >
               <Bell className="w-5 h-5" />
             </Link>
             <div className="h-6 w-px bg-border hidden sm:block mx-1" />

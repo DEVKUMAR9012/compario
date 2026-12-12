@@ -1,13 +1,18 @@
 import axios from 'axios';
 import type {
+  AlertChannelsResponse,
   CatalogStats,
   CompareResponse,
   DashboardSummary,
   DiscoverResponse,
   FetchProductsParams,
+  LiveSearchResponse,
+  MultiStoreSavingsProduct,
   PriceAlertItem,
   SearchProductsResponse,
   StoreListing,
+  TestNotificationResponse,
+  TrackFallbackPayload,
   TrackedProduct,
   WishlistEntry,
 } from '../types/trackedProduct';
@@ -93,16 +98,54 @@ export function normalizeShoppingUrl(input: string): string {
 
 export async function trackProductUrl(
   url: string,
-  options: { autoCompare?: boolean; forceRefresh?: boolean } = {}
+  options: {
+    autoCompare?: boolean;
+    forceRefresh?: boolean;
+    fallbackProduct?: TrackFallbackPayload;
+  } = {}
 ): Promise<{
   product: TrackedProduct;
   cached: boolean;
+  fallbackUsed?: boolean;
   compareWarnings?: { store: string; reason: string }[];
 }> {
   const res = await api.post('/products/track', {
     url: normalizeShoppingUrl(url),
     autoCompare: options.autoCompare ?? false,
     forceRefresh: options.forceRefresh ?? false,
+    ...(options.fallbackProduct ? { fallbackProduct: options.fallbackProduct } : {}),
+  });
+  return res.data;
+}
+
+export async function trackFromSearch(payload: {
+  url: string;
+  fallbackProduct: TrackFallbackPayload;
+  autoCompare?: boolean;
+}): Promise<{
+  product: TrackedProduct;
+  cached: boolean;
+  fallbackUsed?: boolean;
+  compareWarnings?: { store: string; reason: string }[];
+}> {
+  const res = await api.post('/products/track-from-search', {
+    url: normalizeShoppingUrl(payload.url),
+    fallbackProduct: payload.fallbackProduct,
+    offers: payload.fallbackProduct.offers,
+    autoCompare: payload.autoCompare ?? true,
+  });
+  return res.data;
+}
+
+export async function fetchLiveSearch(
+  query: string,
+  category?: string
+): Promise<LiveSearchResponse> {
+  const res = await api.get('/products/live-search', {
+    params: {
+      q: query,
+      ...(category && category !== 'all' ? { category } : {}),
+    },
   });
   return res.data;
 }
@@ -133,8 +176,21 @@ export async function fetchPriceDrops(limit = 24): Promise<TrackedProduct[]> {
   return res.data.products || [];
 }
 
+export async function fetchMultiStoreSavings(limit = 4): Promise<MultiStoreSavingsProduct[]> {
+  const res = await api.get('/products/savings', { params: { limit } });
+  return res.data.products || [];
+}
+
 export async function fetchProductByIdOrSlug(idOrSlug: string): Promise<TrackedProduct> {
   const res = await api.get(`/products/${encodeURIComponent(idOrSlug)}`);
+  return res.data.product;
+}
+
+export async function enrichProductSpecs(
+  idOrSlug: string,
+  force = false
+): Promise<TrackedProduct> {
+  const res = await api.post(`/products/${encodeURIComponent(idOrSlug)}/enrich`, { force });
   return res.data.product;
 }
 
@@ -193,5 +249,23 @@ export async function toggleWishlist(
 
 export async function fetchDashboardSummary(): Promise<DashboardSummary> {
   const res = await api.get('/dashboard/summary');
+  return res.data;
+}
+
+export async function fetchAlertChannels(): Promise<AlertChannelsResponse> {
+  const res = await api.get('/alerts/channels');
+  return res.data;
+}
+
+export async function updateTelegramChannel(
+  chatId: string,
+  username = ''
+): Promise<{ telegram: AlertChannelsResponse['telegram'] }> {
+  const res = await api.post('/alerts/channels/telegram', { chatId, username });
+  return res.data;
+}
+
+export async function sendTestNotification(productId?: string): Promise<TestNotificationResponse> {
+  const res = await api.post('/alerts/test', productId ? { productId } : {});
   return res.data;
 }

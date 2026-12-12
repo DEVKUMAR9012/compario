@@ -34,6 +34,16 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    telegramChatId: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    telegramUsername: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     wishlist: [
       {
         type: String, // product IDs

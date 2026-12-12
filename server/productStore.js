@@ -7,7 +7,8 @@ import { isMongoConnected } from './db.js';
 import { PriceAlert } from './models/PriceAlert.js';
 import { TrackedProduct } from './models/TrackedProduct.js';
 import { WishlistItem } from './models/WishlistItem.js';
-import { computeMatchScore } from './services/crossStoreMatcher.js';
+import { computeMatchScore, normalizeStoreName } from './services/crossStoreMatcher.js';
+import { isExcludedInternationalDomain } from './services/urlScraper.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PRODUCT_STORE_PATH =
@@ -121,13 +122,15 @@ function computeNormalizedName(title, brand, provided) {
 
 function serializeListing(listing) {
   if (!listing) return null;
+  const url = listing.url || '';
+  const canonicalUrl = listing.canonicalUrl || url;
   return {
     id: listing._id || listing.id ? String(listing._id || listing.id) : undefined,
-    store: listing.store || '',
-    url: listing.url || '',
-    canonicalUrl: listing.canonicalUrl || listing.url || '',
-    price: Number(listing.price || 0),
-    mrp: listing.mrp !== undefined && listing.mrp !== null ? Number(listing.mrp) : undefined,
+    store: normalizeStoreName(listing.store, canonicalUrl),
+    url,
+    canonicalUrl,
+    price: Math.round(Number(listing.price || 0)),
+    mrp: listing.mrp !== undefined && listing.mrp !== null ? Math.round(Number(listing.mrp)) : undefined,
     currency: listing.currency || 'INR',
     inStock: listing.inStock !== false,
     seller: listing.seller || '',
@@ -143,8 +146,22 @@ function computeDropPercentage(avgPrice90D, currentBestPrice) {
 
 export function serializeProduct(doc) {
   if (!doc) return null;
-  const currentBestPrice = Number(doc.currentBestPrice || 0);
-  const avgPrice90D = Number(doc.avgPrice90D || 0);
+  const rawListings = Array.isArray(doc.listings) ? doc.listings : [];
+  const filteredRawListings = rawListings.filter(
+    (l) => !isExcludedInternationalDomain(l.canonicalUrl || l.url, l.store)
+  );
+  const rawPriceHistory = Array.isArray(doc.priceHistory) ? doc.priceHistory : [];
+  const metrics = recalculateProductMetrics(rawListings, rawPriceHistory);
+  const currentBestPrice = metrics.currentBestPrice;
+  const avgPrice90D = metrics.avgPrice90D;
+  const maxListingMrp = Math.max(
+    0,
+    ...filteredRawListings.map((l) => Math.round(Number(l.mrp || 0)))
+  );
+  const docMrp = Math.round(Number(doc.mrp || 0));
+  const resolvedMrp = Math.max(docMrp, maxListingMrp);
+  const mrp = currentBestPrice > 0 && resolvedMrp > currentBestPrice ? resolvedMrp : 0;
+
   return {
     id: String(doc._id || doc.id),
     slug: doc.slug || '',
@@ -155,20 +172,24 @@ export function serializeProduct(doc) {
     image: doc.image || '',
     images: Array.isArray(doc.images) ? doc.images : [],
     specs: doc.specs && typeof doc.specs === 'object' && !Array.isArray(doc.specs) ? doc.specs : {},
-    listings: Array.isArray(doc.listings) ? doc.listings.map(serializeListing).filter(Boolean) : [],
-    lowestPrice: Number(doc.lowestPrice || 0),
-    highestPrice: Number(doc.highestPrice || 0),
+    mrp,
+    bankOffers: Array.isArray(doc.bankOffers) ? doc.bankOffers : [],
+    specsUpdatedAt: doc.specsUpdatedAt || null,
+    listings: filteredRawListings.map(serializeListing).filter(Boolean),
+    lowestPrice: metrics.lowestPrice,
+    highestPrice: metrics.highestPrice,
     avgPrice90D,
     currentBestPrice,
-    currentBestStore: doc.currentBestStore || '',
+    currentBestStore: metrics.currentBestStore,
     priceDropPercentage: computeDropPercentage(avgPrice90D, currentBestPrice),
-    priceHistory: Array.isArray(doc.priceHistory)
-      ? doc.priceHistory.map((h) => ({
-          price: Number(h.price || 0),
-          store: h.store || '',
-          recordedAt: h.recordedAt,
-        }))
-      : [],
+    priceHistory: rawPriceHistory
+      .filter((h) => !isExcludedInternationalDomain('https://google.com', h.store))
+      .map((h) => ({
+        price: Math.round(Number(h.price || 0)),
+        store: normalizeStoreName(h.store),
+        inStock: h.inStock !== false,
+        recordedAt: h.recordedAt,
+      })),
     addedBy: doc.addedBy || '',
     trackCount: Number(doc.trackCount ?? 1),
     createdAt: doc.createdAt || null,
@@ -220,17 +241,17 @@ function extractIncomingListings(productData) {
       throw createError('Listing URL is required.', 400);
     }
     const price = Number(item.price);
-    if (!Number.isFinite(price) || price < 0) {
-      throw createError('Valid non-negative listing price is required.', 400);
+    if (!Number.isFinite(price) || price <= 0) {
+      throw createError('A valid listing price greater than ₹0 is required.', 400);
     }
     const canonicalUrl = String(item.canonicalUrl || url).trim();
     const mrp = item.mrp !== undefined && item.mrp !== null && item.mrp !== '' ? Number(item.mrp) : undefined;
     return {
-      store: String(item.store || inferStoreFromUrl(canonicalUrl || url)).trim(),
+      store: normalizeStoreName(item.store || inferStoreFromUrl(canonicalUrl || url), canonicalUrl || url),
       url,
       canonicalUrl,
-      price,
-      ...(Number.isFinite(mrp) && mrp >= 0 ? { mrp } : {}),
+      price: Math.round(price),
+      ...(Number.isFinite(mrp) && mrp >= 0 ? { mrp: Math.round(mrp) } : {}),
       currency: String(item.currency || 'INR').trim().toUpperCase(),
       inStock: item.inStock !== false,
       seller: String(item.seller || '').trim(),
@@ -240,41 +261,132 @@ function extractIncomingListings(productData) {
   });
 }
 
+function getDailyBestPrices(priceHistory) {
+  const bestByDay = new Map();
+  for (const point of priceHistory) {
+    const timestamp = new Date(point.recordedAt).getTime();
+    const price = Math.round(Number(point.price));
+    if (
+      point.inStock === false ||
+      !Number.isFinite(timestamp) ||
+      !Number.isFinite(price) ||
+      price <= 0
+    ) continue;
+
+    const day = getIndiaCalendarDay(timestamp);
+    const previous = bestByDay.get(day);
+    if (!previous || price < previous.price) {
+      bestByDay.set(day, { price, timestamp });
+    }
+  }
+  return Array.from(bestByDay.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
+function getIndiaCalendarDay(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function getStoreKey(listing) {
+  return normalizeStoreName(listing.store, listing.canonicalUrl || listing.url).toLowerCase();
+}
+
+function isVerifiedIndianListing(listing) {
+  if (
+    !listing ||
+    listing.inStock === false ||
+    String(listing.currency || 'INR').toUpperCase() !== 'INR' ||
+    !(Number(listing.price) > 0) ||
+    isExcludedInternationalDomain(listing.canonicalUrl || listing.url, listing.store)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(listing.canonicalUrl || listing.url);
+    return ['http:', 'https:'].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function getOtherStoreMedianPrice(incoming, currentListings, incomingListings) {
+  const incomingStore = getStoreKey(incoming);
+  const freshestByStore = new Map();
+
+  for (const listing of [...currentListings, ...incomingListings]) {
+    if (!isVerifiedIndianListing(listing)) continue;
+    const storeKey = getStoreKey(listing);
+    if (!storeKey || storeKey === incomingStore) continue;
+    const checkedAt = new Date(listing.lastCheckedAt || 0).getTime();
+    const previous = freshestByStore.get(storeKey);
+    if (!previous || checkedAt >= previous.checkedAt) {
+      freshestByStore.set(storeKey, { price: Math.round(Number(listing.price)), checkedAt });
+    }
+  }
+
+  const prices = Array.from(freshestByStore.values(), ({ price }) => price).sort((a, b) => a - b);
+  if (prices.length === 0) return null;
+  const middle = Math.floor(prices.length / 2);
+  return prices.length % 2 ? prices[middle] : (prices[middle - 1] + prices[middle]) / 2;
+}
+
+function isExtremePriceOutlier(incoming, currentListings, incomingListings) {
+  const median = getOtherStoreMedianPrice(incoming, currentListings, incomingListings);
+  return median !== null && Number(incoming.price) < median * 0.15;
+}
+
 function recalculateProductMetrics(listings, priceHistory) {
-  const inStock = listings.filter((l) => l.inStock !== false && Number.isFinite(l.price));
-  const bestPool = inStock.length > 0 ? inStock : listings.filter((l) => Number.isFinite(l.price));
+  const indianListings = listings.filter(
+    (listing) =>
+      String(listing.currency || 'INR').toUpperCase() === 'INR' &&
+      !isExcludedInternationalDomain(listing.canonicalUrl || listing.url, listing.store)
+  );
+  const inStock = indianListings.filter((l) => l.inStock !== false && Number.isFinite(l.price));
+  const bestPool = inStock.length > 0 ? inStock : indianListings.filter((l) => Number.isFinite(l.price));
 
   let currentBestPrice = 0;
   let currentBestStore = '';
   if (bestPool.length > 0) {
     const best = bestPool.reduce((min, item) => (item.price < min.price ? item : min), bestPool[0]);
     currentBestPrice = best.price;
-    currentBestStore = best.store;
+    currentBestStore = normalizeStoreName(best.store, best.canonicalUrl || best.url);
   }
 
-  const allPrices = [
-    ...listings.map((l) => Number(l.price)),
-    ...priceHistory.map((h) => Number(h.price)),
-  ].filter((p) => Number.isFinite(p) && p >= 0);
-
-  const lowestPrice = allPrices.length > 0 ? Math.min(...allPrices) : 0;
-  const highestPrice = allPrices.length > 0 ? Math.max(...allPrices) : 0;
+  const excludedStoreNames = new Set(
+    listings
+      .filter((listing) => isExcludedInternationalDomain(listing.canonicalUrl || listing.url, listing.store))
+      .map((listing) => normalizeStoreName(listing.store, listing.canonicalUrl || listing.url).toLowerCase())
+  );
+  const dailyBestPrices = getDailyBestPrices(
+    priceHistory.filter((point) => {
+      const normStore = normalizeStoreName(point.store).toLowerCase();
+      return !excludedStoreNames.has(normStore) && !isExcludedInternationalDomain('https://google.com', point.store);
+    })
+  );
+  const hasTrackedRange = dailyBestPrices.length >= 2;
+  const lowestPrice = hasTrackedRange
+    ? Math.min(...dailyBestPrices.map((point) => point.price))
+    : 0;
+  const highestPrice = hasTrackedRange
+    ? Math.max(...dailyBestPrices.map((point) => point.price))
+    : 0;
 
   const cutoff = Date.now() - NINETY_DAYS_MS;
-  const recentHistoryPrices = priceHistory
-    .filter((h) => {
-      const ts = new Date(h.recordedAt).getTime();
-      return Number.isFinite(ts) && ts >= cutoff && Number.isFinite(Number(h.price));
-    })
-    .map((h) => Number(h.price));
-
-  const avgPool =
-    recentHistoryPrices.length > 0
-      ? recentHistoryPrices
-      : listings.map((l) => Number(l.price)).filter((p) => Number.isFinite(p));
-
+  const recentDailyPrices = dailyBestPrices
+    .filter((point) => point.timestamp >= cutoff)
+    .map((point) => point.price);
   const avgPrice90D =
-    avgPool.length > 0 ? Math.round(avgPool.reduce((sum, p) => sum + p, 0) / avgPool.length) : 0;
+    recentDailyPrices.length >= 2
+      ? Math.round(recentDailyPrices.reduce((sum, price) => sum + price, 0) / recentDailyPrices.length)
+      : 0;
 
   return {
     currentBestPrice,
@@ -282,6 +394,7 @@ function recalculateProductMetrics(listings, priceHistory) {
     lowestPrice,
     highestPrice,
     avgPrice90D,
+    priceDropPercentage: computeDropPercentage(avgPrice90D, currentBestPrice),
   };
 }
 
@@ -322,18 +435,63 @@ function mergeProductState(existing, productData, incomingListings, now) {
     ...(productData.specs && typeof productData.specs === 'object' ? productData.specs : {}),
   };
 
+  const incomingMrp = Math.max(
+    Number(productData.mrp || 0),
+    ...incomingListings.map((l) => Number(l.mrp || 0))
+  );
+  const nextMrp = Math.max(Number(existing?.mrp || 0), incomingMrp);
+  const nextBankOffers =
+    Array.isArray(productData.bankOffers) && productData.bankOffers.length > 0
+      ? productData.bankOffers
+      : Array.isArray(existing?.bankOffers)
+        ? existing.bankOffers
+        : [];
+
   const listings = Array.isArray(existing?.listings) ? existing.listings.map((l) => ({ ...l })) : [];
   const priceHistory = Array.isArray(existing?.priceHistory)
     ? existing.priceHistory.map((h) => ({ ...h }))
     : [];
 
   let addedNewListing = false;
+  let acceptedListingCount = 0;
+  const currentIndiaDay = getIndiaCalendarDay(now);
   for (const incoming of incomingListings) {
+    if (isExtremePriceOutlier(incoming, listings, incomingListings)) {
+      console.warn(
+        `[productStore] Rejected implausible ${incoming.store} price for ${nextTitle}: ₹${incoming.price}`
+      );
+      continue;
+    }
+
     const existingIdx = listings.findIndex(
       (l) =>
         (incoming.canonicalUrl && l.canonicalUrl === incoming.canonicalUrl) ||
         l.url === incoming.url
     );
+    const previousListing = existingIdx >= 0 ? listings[existingIdx] : null;
+    const storeKey = getStoreKey(incoming);
+    const priorHistory = priceHistory
+      .filter((point) => normalizeStoreName(point.store).toLowerCase() === storeKey)
+      .sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime());
+    const latestPoint = priorHistory[0];
+    const previousPrice = previousListing
+      ? Number(previousListing.price)
+      : latestPoint
+        ? Number(latestPoint.price)
+        : null;
+    const previousInStock = previousListing
+      ? previousListing.inStock !== false
+      : latestPoint
+        ? latestPoint.inStock !== false
+        : null;
+    const priceOrStockChanged =
+      previousPrice === null ||
+      previousPrice !== incoming.price ||
+      previousInStock !== (incoming.inStock !== false);
+    const hasPointToday = priorHistory.some(
+      (point) => getIndiaCalendarDay(point.recordedAt) === currentIndiaDay
+    );
+
     if (existingIdx >= 0) {
       listings[existingIdx] = {
         ...listings[existingIdx],
@@ -344,11 +502,19 @@ function mergeProductState(existing, productData, incomingListings, now) {
       addedNewListing = true;
     }
 
-    priceHistory.push({
-      price: incoming.price,
-      store: incoming.store,
-      recordedAt: now,
-    });
+    acceptedListingCount += 1;
+    if (!hasPointToday || priceOrStockChanged) {
+      priceHistory.push({
+        price: incoming.price,
+        store: incoming.store,
+        inStock: incoming.inStock !== false,
+        recordedAt: now,
+      });
+    }
+  }
+
+  if (incomingListings.length > 0 && acceptedListingCount === 0) {
+    throw createError('Price update rejected because it is implausibly low versus other stores.', 422);
   }
 
   const metrics = recalculateProductMetrics(listings, priceHistory);
@@ -364,6 +530,8 @@ function mergeProductState(existing, productData, incomingListings, now) {
     image,
     images,
     specs,
+    ...(nextMrp > 0 ? { mrp: Math.round(nextMrp) } : {}),
+    ...(nextBankOffers.length > 0 ? { bankOffers: nextBankOffers } : {}),
     listings,
     priceHistory,
     ...metrics,
@@ -521,12 +689,38 @@ export async function searchProducts({
   limit = 20,
 } = {}) {
   const all = await getAllTrackedProducts();
+  const filterScope = all.filter((product) => matchesFilters(product, { query, category }));
   const filtered = all.filter((p) =>
     matchesFilters(p, { query, category, brand, store, minPrice, maxPrice, onlyDrops })
   );
   const sorted = sortProductList(filtered, sort, query);
 
-  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 20));
+  const brandCounts = new Map();
+  const storeCounts = new Map();
+  for (const product of filterScope) {
+    const brandName = String(product.brand || '').trim();
+    if (brandName) brandCounts.set(brandName, (brandCounts.get(brandName) || 0) + 1);
+
+    const productStores = new Set(
+      (product.listings || [])
+        .filter((listing) => !isExcludedInternationalDomain(listing.canonicalUrl || listing.url, listing.store))
+        .map((listing) => normalizeStoreName(listing.store, listing.canonicalUrl || listing.url))
+        .filter(Boolean)
+    );
+    for (const storeName of productStores) {
+      storeCounts.set(storeName, (storeCounts.get(storeName) || 0) + 1);
+    }
+  }
+  const filterOptions = {
+    brands: Array.from(brandCounts, ([brandName, count]) => ({ brand: brandName, count })).sort(
+      (a, b) => b.count - a.count || a.brand.localeCompare(b.brand)
+    ),
+    stores: Array.from(storeCounts, ([storeName, count]) => ({ store: storeName, count })).sort(
+      (a, b) => b.count - a.count || a.store.localeCompare(b.store)
+    ),
+  };
+
+  const safeLimit = Math.max(1, Math.min(250, Number(limit) || 20));
   const total = sorted.length;
   const totalPages = Math.max(1, Math.ceil(total / safeLimit));
   const safePage = Math.max(1, Math.min(totalPages, Number(page) || 1));
@@ -534,11 +728,76 @@ export async function searchProducts({
 
   return {
     products: sorted.slice(start, start + safeLimit),
+    filterOptions,
     total,
     page: safePage,
     limit: safeLimit,
     totalPages,
   };
+}
+
+export async function getTopMultiStoreSavings(limit = 4) {
+  const safeLimit = Math.max(1, Math.min(20, Number(limit) || 4));
+  const all = await getAllTrackedProducts();
+  const savings = [];
+
+  for (const product of all) {
+    const cheapestByStore = new Map();
+    for (const listing of product.listings || []) {
+      const rawUrl = listing.canonicalUrl || listing.url;
+      const price = Math.round(Number(listing.price));
+      const checkedAt = new Date(listing.lastCheckedAt || 0).getTime();
+      if (
+        !rawUrl ||
+        isExcludedInternationalDomain(rawUrl) ||
+        String(listing.currency || 'INR').toUpperCase() !== 'INR' ||
+        listing.inStock === false ||
+        !Number.isFinite(price) ||
+        price <= 0 ||
+        !Number.isFinite(checkedAt) ||
+        checkedAt < Date.now() - 30 * 24 * 60 * 60 * 1000 ||
+        checkedAt > Date.now() + 5 * 60 * 1000
+      ) {
+        continue;
+      }
+
+      let hostname = '';
+      try {
+        const parsed = new URL(rawUrl);
+        if (!['http:', 'https:'].includes(parsed.protocol)) continue;
+        hostname = parsed.hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+      if (hostname === 'google.com' || hostname.endsWith('.google.com')) continue;
+
+      const storeName = normalizeStoreName(listing.store, rawUrl);
+      if (!storeName || storeName === 'Online Store') continue;
+      const previous = cheapestByStore.get(storeName);
+      if (!previous || price < previous.price) {
+        cheapestByStore.set(storeName, { store: storeName, price, url: rawUrl });
+      }
+    }
+
+    const offers = Array.from(cheapestByStore.values()).sort((a, b) => a.price - b.price);
+    if (offers.length < 2 || offers[1].price <= offers[0].price) continue;
+    const amount = offers[1].price - offers[0].price;
+    savings.push({
+      ...product,
+      currentBestPrice: offers[0].price,
+      currentBestStore: offers[0].store,
+      multiStoreSavings: {
+        amount,
+        comparedPrice: offers[1].price,
+        comparedStore: offers[1].store,
+        percentage: Math.round((amount / offers[1].price) * 100),
+      },
+    });
+  }
+
+  return savings
+    .sort((a, b) => b.multiStoreSavings.amount - a.multiStoreSavings.amount)
+    .slice(0, safeLimit);
 }
 
 export async function getTopPriceDrops(limit = 24) {
@@ -584,12 +843,22 @@ export async function mergeListingsIntoProduct(productIdOrSlug, listings, option
     throw createError('Product not found.', 404);
   }
   const list = Array.isArray(listings) ? listings : listings ? [listings] : [];
-  if (list.length === 0) {
+  if (list.length === 0 && !options.image) {
     return existing;
   }
+
+  const listingImages = list.map((l) => String(l?.image || '').trim()).filter(Boolean);
+  const candidateImage = String(options.image || (!existing.image ? listingImages[0] || '' : '')).trim();
+  const extraImages = [
+    ...(Array.isArray(options.images) ? options.images : []),
+    ...listingImages,
+  ].filter(Boolean);
+
   return upsertProductFromListing({
     productId: existing.id,
     title: existing.title,
+    ...(candidateImage ? { image: candidateImage } : {}),
+    ...(extraImages.length > 0 ? { images: extraImages } : {}),
     listings: list,
     incrementTrackCount: Boolean(options.incrementTrackCount),
   });
@@ -729,6 +998,57 @@ export async function upsertProductFromListing(productData) {
     };
     data.products.push(newProduct);
     return serializeProduct(newProduct);
+  });
+}
+
+export async function updateProductEnrichment(
+  productIdOrSlug,
+  { specs, mrp, bankOffers, specsUpdatedAt } = {}
+) {
+  const existing = await findProductByIdOrSlug(productIdOrSlug);
+  if (!existing) return null;
+
+  const mergedSpecs = {
+    ...(existing.specs && typeof existing.specs === 'object' ? existing.specs : {}),
+    ...(specs && typeof specs === 'object' ? specs : {}),
+  };
+  const nextMrp = Math.max(Number(existing.mrp || 0), Math.round(Number(mrp || 0)));
+  const nextOffers =
+    Array.isArray(bankOffers) && bankOffers.length > 0
+      ? bankOffers
+      : Array.isArray(existing.bankOffers)
+        ? existing.bankOffers
+        : [];
+  const nextUpdatedAt = specsUpdatedAt ? new Date(specsUpdatedAt) : new Date();
+
+  if (assertStoreAvailable() === 'mongo') {
+    const updated = await TrackedProduct.findByIdAndUpdate(
+      existing.id,
+      {
+        $set: {
+          specs: mergedSpecs,
+          ...(nextMrp > 0 ? { mrp: nextMrp } : {}),
+          ...(nextOffers.length > 0 ? { bankOffers: nextOffers } : {}),
+          specsUpdatedAt: nextUpdatedAt,
+        },
+      },
+      { new: true }
+    ).lean();
+    return serializeProduct(updated);
+  }
+
+  return withLocalStoreLock((data) => {
+    const idx = data.products.findIndex((p) => p.id === existing.id);
+    if (idx === -1) return existing;
+    data.products[idx] = {
+      ...data.products[idx],
+      specs: mergedSpecs,
+      ...(nextMrp > 0 ? { mrp: nextMrp } : {}),
+      ...(nextOffers.length > 0 ? { bankOffers: nextOffers } : {}),
+      specsUpdatedAt: nextUpdatedAt.toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    return serializeProduct(data.products[idx]);
   });
 }
 
