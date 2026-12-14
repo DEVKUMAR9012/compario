@@ -7,6 +7,8 @@
     "dev": "vite",
     "server": "node --env-file=server/.env server/index.js",
     "sync:catalog": "node --env-file=server/.env server/scripts/syncLiveCatalog.js",
+    "seed:demo": "node --env-file=server/.env server/scripts/seedPresentationDemo.js",
+    "unseed:demo": "node --env-file=server/.env server/scripts/seedPresentationDemo.js --clean",
     "download:logos": "node server/scripts/downloadLogos.js",
     "build": "vite build",
     "lint": "oxlint",

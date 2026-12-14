@@ -53,6 +53,20 @@ export default function DealIntelligenceSection({
   bestOffer,
 }: DealIntelligenceSectionProps) {
   const currentPrice = Math.round(Number(product.currentBestPrice || 0));
+  const safePrice = Math.max(0, currentPrice);
+  const scrapedBankOffer = (product.bankOffers || []).find((o) => Number(o.discountValue || 0) > 0);
+  const initialCardAmt = getDefaultBankDiscount(safePrice, product.bankOffers);
+  const initialExchangeAmt = getDefaultExchangeValue(product.category || '', safePrice);
+  const supportsExchange = initialExchangeAmt > 0;
+
+  const [applyCard, setApplyCard] = useState(Boolean(scrapedBankOffer));
+  const [cardAmount, setCardAmount] = useState(initialCardAmt);
+  const [applyExchange, setApplyExchange] = useState(false);
+  const [exchangeAmount, setExchangeAmount] = useState(initialExchangeAmt);
+  const [applyNoCostEmi, setApplyNoCostEmi] = useState(false);
+  const [applyCoupon, setApplyCoupon] = useState(false);
+  const [couponAmount, setCouponAmount] = useState(safePrice >= 15000 ? 1000 : 250);
+
   if (!(currentPrice > 0)) return null;
 
   const history = product.priceHistory || [];
@@ -160,20 +174,6 @@ export default function DealIntelligenceSection({
         : hasSuspiciousHike
           ? `Price spiked ${preSaleSpikePct}% recently before current offer`
           : `Priced fairly within typical market range`;
-
-  // Bank & Exchange Interactive Calculator State
-  const scrapedBankOffer = (product.bankOffers || []).find((o) => Number(o.discountValue || 0) > 0);
-  const initialCardAmt = getDefaultBankDiscount(currentPrice, product.bankOffers);
-  const initialExchangeAmt = getDefaultExchangeValue(product.category || '', currentPrice);
-  const supportsExchange = initialExchangeAmt > 0;
-
-  const [applyCard, setApplyCard] = useState(Boolean(scrapedBankOffer));
-  const [cardAmount, setCardAmount] = useState(initialCardAmt);
-  const [applyExchange, setApplyExchange] = useState(false);
-  const [exchangeAmount, setExchangeAmount] = useState(initialExchangeAmt);
-  const [applyNoCostEmi, setApplyNoCostEmi] = useState(false);
-  const [applyCoupon, setApplyCoupon] = useState(false);
-  const [couponAmount, setCouponAmount] = useState(currentPrice >= 15000 ? 1000 : 250);
 
   const activeCardSavings = applyCard ? clamp(Math.round(cardAmount || 0), 0, currentPrice) : 0;
   const activeExchangeSavings =

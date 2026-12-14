@@ -44,6 +44,21 @@ const userSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    whatsappPhone: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    whatsappApiKey: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    alertChannels: {
+      email: { type: Boolean, default: true },
+      whatsapp: { type: Boolean, default: true },
+      telegram: { type: Boolean, default: true },
+    },
     wishlist: [
       {
         type: String, // product IDs

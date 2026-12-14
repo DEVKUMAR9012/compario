@@ -19,12 +19,13 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1);
 
-  const allowedOrigins = new Set(
-    (process.env.CLIENT_URL || 'http://localhost:5173')
+  const allowedOrigins = new Set([
+    'https://compario-nine.vercel.app',
+    ...(process.env.CLIENT_URL || 'http://localhost:5173')
       .split(',')
       .map((origin) => origin.trim().replace(/\/+$/, ''))
-      .filter(Boolean)
-  );
+      .filter(Boolean),
+  ]);
   const isDev = process.env.NODE_ENV !== 'production';
   if (isDev) {
     allowedOrigins.add('http://localhost:5173');
@@ -40,12 +41,17 @@ export function createApp() {
   app.use(
     cors({
       origin(origin, callback) {
+        const cleanOrigin = String(origin || '').replace(/\/+$/, '');
         const isDevLocalhost =
-          isDev && /^http:\/\/(localhost|127\.0\.0\.1):517\d$/.test(origin || '');
-        if (!origin || allowedOrigins.has(origin) || isDevLocalhost) {
+          isDev && /^http:\/\/(localhost|127\.0\.0\.1):517\d$/.test(cleanOrigin);
+        const isComparioVercelPreview =
+          /^https:\/\/compario(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(cleanOrigin);
+        if (!origin || allowedOrigins.has(cleanOrigin) || isDevLocalhost || isComparioVercelPreview) {
           callback(null, true);
         } else {
-          callback(new Error(`Origin ${origin} not allowed by CORS`));
+          const err = new Error(`Origin ${origin} not allowed by CORS`);
+          err.statusCode = 403;
+          callback(err);
         }
       },
       credentials: true,
@@ -72,6 +78,12 @@ export function createApp() {
       lastPriceCheckAt: getLastPriceCheckAt(),
       serperConfigured: isSerperConfigured(),
     });
+  });
+
+  // Centralized error handler (prevents uncaught CORS stack traces in server logs)
+  app.use((err, _req, res, _next) => {
+    const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;
+    return res.status(status).json({ error: err?.message || 'Internal server error.' });
   });
 
   return app;

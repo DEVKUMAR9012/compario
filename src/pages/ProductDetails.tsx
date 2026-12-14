@@ -2,7 +2,10 @@ import { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Calculator,
+  CheckCircle2,
   ChevronRight,
+  ChevronDown,
   Bell,
   TrendingDown,
   ShieldCheck,
@@ -23,8 +26,10 @@ import PriceChart from '../components/PriceChart';
 import ProductImage from '../components/ProductImage';
 import MarketplaceTable from '../components/MarketplaceTable';
 import PriceAlertModal from '../components/PriceAlertModal';
+import SimilarProductsShelf from '../components/SimilarProductsShelf';
 import { useAuth } from '../contexts/AuthContext';
 import { getBrandLogo, getStoreLogo } from '../lib/logos';
+import { isExcludedInternationalStoreUrl } from '../lib/indianStores';
 import { getPriceHistoryReadiness } from '../lib/priceHistory';
 import {
   attachStoreListing,
@@ -47,6 +52,83 @@ function formatShortObsDate(iso?: string | null) {
     day: 'numeric',
     year: 'numeric',
   }).format(ts);
+}
+
+const BANK_CARD_OPTIONS = [
+  { value: 'none', label: 'No card discount', bank: '', percentage: 0 },
+  { value: 'hdfc-5', label: 'HDFC card · 5%', bank: 'HDFC', percentage: 5 },
+  { value: 'hdfc-10', label: 'HDFC card · 10%', bank: 'HDFC', percentage: 10 },
+  { value: 'sbi-5', label: 'SBI card · 5%', bank: 'SBI', percentage: 5 },
+  { value: 'sbi-10', label: 'SBI card · 10%', bank: 'SBI', percentage: 10 },
+  { value: 'icici-5', label: 'ICICI card · 5%', bank: 'ICICI', percentage: 5 },
+  { value: 'icici-10', label: 'ICICI card · 10%', bank: 'ICICI', percentage: 10 },
+] as const;
+
+function EffectivePriceCalculator({ price }: { price: number }) {
+  const [cardOption, setCardOption] = useState<(typeof BANK_CARD_OPTIONS)[number]['value']>('none');
+  const [exchangeInput, setExchangeInput] = useState('');
+  const selectedOffer = BANK_CARD_OPTIONS.find((option) => option.value === cardOption) || BANK_CARD_OPTIONS[0];
+  const cardSavings = Math.round((price * selectedOffer.percentage) / 100);
+  const exchangeValue = Math.min(
+    Math.max(0, Number(exchangeInput) || 0),
+    Math.max(0, price - cardSavings)
+  );
+  const finalPrice = Math.max(0, price - cardSavings - exchangeValue);
+
+  return (
+    <details className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm group">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3.5 text-sm font-semibold text-slate-900 [&::-webkit-details-marker]:hidden">
+        <span className="flex items-center gap-2">
+          <Calculator className="h-4 w-4 text-emerald-700" />
+          Effective Price Calculator
+        </span>
+        <ChevronDown className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="space-y-3 border-t border-slate-100 px-4 pb-4 pt-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block text-xs font-medium text-slate-600">
+            Instant bank card discount
+            <select
+              value={cardOption}
+              onChange={(event) => setCardOption(event.target.value as typeof cardOption)}
+              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
+            >
+              {BANK_CARD_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-slate-600">
+            Exchange value (optional)
+            <div className="mt-1.5 flex items-center rounded-lg border border-slate-200 bg-white px-3 focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-100">
+              <span className="text-sm text-slate-500">₹</span>
+              <input
+                type="number"
+                min={0}
+                max={price}
+                value={exchangeInput}
+                onChange={(event) => setExchangeInput(event.target.value)}
+                placeholder="0"
+                className="w-full bg-transparent px-2 py-2 text-sm text-slate-900 outline-none"
+                aria-label="Exchange value"
+              />
+            </div>
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-emerald-50 px-3.5 py-3">
+          <div>
+            <p className="text-sm font-semibold text-slate-900">Final Net Price</p>
+            <p className="mt-0.5 text-[11px] text-slate-600">
+              Estimated savings {`₹${(cardSavings + exchangeValue).toLocaleString('en-IN')}`} · confirm eligibility at checkout
+            </p>
+          </div>
+          <strong className="text-xl font-bold text-emerald-700">
+            ₹{finalPrice.toLocaleString('en-IN')}
+          </strong>
+        </div>
+      </div>
+    </details>
+  );
 }
 
 function formatCheckedAgo(iso?: string | null) {
@@ -102,6 +184,7 @@ export default function ProductDetails() {
   });
 
   const isWishlisted = Boolean(product && wishlist.some((w) => w.productId === product.id));
+  const wishlistIds = new Set(wishlist.map((w) => w.productId));
 
   const refreshMutation = useMutation({
     mutationFn: () => refreshProductPrices(product!.id),
@@ -135,10 +218,15 @@ export default function ProductDetails() {
           text: `Checked ${checkedCount} stores and added ${res.addedListings.length} matching ${res.addedListings.length === 1 ? 'offer' : 'offers'}.`,
         });
       } else {
-        const warnText =
-          res.warnings?.length > 0
-            ? `Checked ${res.searchedStores.join(', ')}; ${res.warnings.map((w) => w.store).join(', ')} blocked automated search. Use "+ Add Store Link" below to attach any store URL manually.`
-            : `Checked ${checkedCount} stores — no new matching offers found.`;
+        const searchedText = checkedCount
+          ? `Checked ${res.searchedStores.join(', ')}.`
+          : 'No store search completed.';
+        const warningText = (res.warnings || [])
+          .map((warning) => `${warning.store}: ${warning.reason}`)
+          .join(' ');
+        const warnText = warningText
+          ? `${searchedText} ${warningText} Try again, or add a store URL below.`
+          : `${searchedText} No new matching offers found. Add a store URL below if you have another listing.`;
         setActionMessage({ type: 'error', text: warnText });
       }
     },
@@ -248,20 +336,43 @@ export default function ProductDetails() {
   const averageLabel = historyReadiness.coversNinetyDays ? '90-day average' : 'tracked average';
   const priceDrop = hasRecordedAverage ? product.avgPrice90D - product.currentBestPrice : 0;
   const images = product.images?.length ? product.images : product.image ? [product.image] : [];
+  const verifiedInStockByStore = new Map<string, (typeof product.listings)[number]>();
+  for (const listing of product.listings) {
+    if (
+      listing.inStock === false ||
+      Number(listing.price) <= 0 ||
+      String(listing.currency || 'INR').toUpperCase() !== 'INR' ||
+      isExcludedInternationalStoreUrl(listing.canonicalUrl || listing.url, listing.store)
+    ) continue;
+    const storeKey = listing.store.trim().toLowerCase();
+    const previous = verifiedInStockByStore.get(storeKey);
+    if (!previous || listing.price < previous.price) verifiedInStockByStore.set(storeKey, listing);
+  }
+  const verifiedInStockListings = Array.from(verifiedInStockByStore.values());
   const bestOffer =
-    product.listings.find((l) => l.inStock && l.price === product.currentBestPrice) ||
+    verifiedInStockListings.find((listing) => listing.price === product.currentBestPrice) ||
+    verifiedInStockListings[0] ||
     product.listings[0];
   const specEntries = Object.entries(product.specs || {});
 
   const validHistoryPts = (product.priceHistory || []).filter(
     (pt) => Number(pt.price) > 0 && pt.recordedAt
   );
-  const inStockListingPrices = product.listings
-    .filter((l) => l.inStock && Number(l.price) > 0)
-    .map((l) => Number(l.price));
+  const inStockListingPrices = verifiedInStockListings.map((listing) => Number(listing.price));
   const liveListingsAvg = inStockListingPrices.length
     ? Math.round(inStockListingPrices.reduce((s, p) => s + p, 0) / inStockListingPrices.length)
     : 0;
+  const bestStoreKey = String(bestOffer?.store || product.currentBestStore).trim().toLowerCase();
+  const competingStorePrices = verifiedInStockListings
+    .filter((listing) => listing.store.trim().toLowerCase() !== bestStoreKey)
+    .map((listing) => Number(listing.price));
+  const competingStoreAverage = competingStorePrices.length
+    ? Math.round(competingStorePrices.reduce((sum, price) => sum + price, 0) / competingStorePrices.length)
+    : 0;
+  const isGenuineDeal =
+    product.currentBestPrice > 0 &&
+    ((competingStoreAverage > product.currentBestPrice) ||
+      (hasRecordedAverage && product.avgPrice90D > product.currentBestPrice));
   const lowObs = validHistoryPts.reduce<(typeof validHistoryPts)[number] | null>(
     (min, pt) => (!min || Number(pt.price) < Number(min.price) ? pt : min),
     null
@@ -421,25 +532,34 @@ export default function ProductDetails() {
                 </Link>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  user
-                    ? wishlistMutation.mutate()
-                    : navigate('/login', {
-                        state: { notice: 'Sign in to save products to your wishlist.' },
-                      })
-                }
-                disabled={wishlistMutation.isPending}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                  isWishlisted
-                    ? 'border-danger/30 bg-danger/10 text-danger'
-                    : 'border-border bg-surface text-text-secondary hover:text-danger'
-                }`}
-              >
-                <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-danger' : ''}`} />
-                <span>{isWishlisted ? 'Wishlisted' : 'Save'}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <Link
+                  to={`/compare?ids=${encodeURIComponent(product.slug || product.id)}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-300 hover:text-emerald-800"
+                >
+                  <GitCompareArrows className="h-3.5 w-3.5 text-emerald-700" />
+                  Compare VS
+                </Link>
+                <button
+                  type="button"
+                  onClick={() =>
+                    user
+                      ? wishlistMutation.mutate()
+                      : navigate('/login', {
+                          state: { notice: 'Sign in to save products to your wishlist.' },
+                        })
+                  }
+                  disabled={wishlistMutation.isPending}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                    isWishlisted
+                      ? 'border-danger/30 bg-danger/10 text-danger'
+                      : 'border-border bg-surface text-text-secondary hover:text-danger'
+                  }`}
+                >
+                  <Heart className={`w-3.5 h-3.5 ${isWishlisted ? 'fill-danger' : ''}`} />
+                  <span>{isWishlisted ? 'Wishlisted' : 'Wishlist'}</span>
+                </button>
+              </div>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold text-text-primary mb-3 leading-tight">
@@ -454,13 +574,11 @@ export default function ProductDetails() {
               <span className="text-xs bg-surface border border-border px-2.5 py-1 rounded-md text-text-secondary">
                 Tracked {product.trackCount || 1} {product.trackCount === 1 ? 'time' : 'times'}
               </span>
-              <Link
-                to={`/compare?ids=${encodeURIComponent(product.slug || product.id)}`}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md hover:bg-emerald-100 transition-colors"
-              >
-                <GitCompareArrows className="w-3.5 h-3.5" />
-                <span>Side-by-Side Compare</span>
-              </Link>
+              {product.addedBy === 'presentation-demo' && (
+                <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md">
+                  Presentation Demo (90D Sample Wave)
+                </span>
+              )}
               {lastRefreshedLabel && (
                 <span className="text-xs text-emerald-700 font-medium">{lastRefreshedLabel}</span>
               )}
@@ -496,10 +614,16 @@ export default function ProductDetails() {
               />
               <span>Current Best Price ({product.currentBestStore || bestOffer?.store || 'Store'})</span>
             </div>
-            <div className="flex items-baseline gap-3 mb-2">
+            <div className="flex flex-wrap items-center gap-3 mb-2">
               <span className="text-4xl sm:text-5xl font-bold text-text-primary tracking-tight">
                 {formatPrice(product.currentBestPrice)}
               </span>
+              {isGenuineDeal && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Genuine Deal
+                </span>
+              )}
               {hasRecordedAverage && product.avgPrice90D > product.currentBestPrice && (
                 <span className="text-base text-text-secondary line-through">
                   {formatPrice(product.avgPrice90D)}
@@ -583,6 +707,7 @@ export default function ProductDetails() {
                 </span>
               </button>
             </div>
+            <EffectivePriceCalculator key={product.id} price={product.currentBestPrice} />
           </div>
 
           <div className="flex items-center gap-6 py-4 border-t border-border mt-auto">
@@ -701,7 +826,6 @@ export default function ProductDetails() {
               listings={product.listings}
               currentBestPrice={product.currentBestPrice}
               currentBestStore={bestStoreName}
-              avgPrice90D={product.avgPrice90D}
               lowestPrice={product.lowestPrice}
               userTargetPrice={userTargetPrice}
               onSetPriceAlert={() => setIsAlertModalOpen(true)}
@@ -737,7 +861,12 @@ export default function ProductDetails() {
             </button>
         </div>
 
-        <MarketplaceTable stores={product.listings} bestPrice={product.currentBestPrice} />
+        <MarketplaceTable
+          stores={product.listings}
+          bestPrice={product.currentBestPrice}
+          productTitle={product.title}
+          productUrl={`${typeof window !== 'undefined' ? window.location.origin : ''}/product/${product.slug || product.id}`}
+        />
 
         {/* Community / Manual Store Listing Attachment */}
         {showAddListing && (
@@ -769,6 +898,9 @@ export default function ProductDetails() {
           </form>
         )}
       </section>
+
+      {/* Scroll-triggered Similar Products */}
+      <SimilarProductsShelf key={product.id} product={product} wishlistIds={wishlistIds} />
     </div>
   );
 }

@@ -8,6 +8,14 @@ function normalizeTitleKey(value: string): string {
     .trim();
 }
 
+function slugifyCategory(value: string): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 export function getCatalogStats(stats?: CatalogStats): CatalogStats {
   return stats || { total: 0, categoryCounts: {}, brands: [], stores: [] };
 }
@@ -47,13 +55,20 @@ export function filterAndPaginateProducts({
 } {
   const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const categoryKey = category && category !== 'all' ? category.trim().toLowerCase() : '';
+  const categorySlug = categoryKey ? slugifyCategory(categoryKey) : '';
   const brandSet = new Set(brands.map((brand) => brand.toLowerCase()));
   const storeSet = new Set(stores.map((store) => store.toLowerCase()));
   const min = minPrice !== undefined && minPrice !== '' ? Number(minPrice) : null;
   const max = maxPrice !== undefined && maxPrice !== '' ? Number(maxPrice) : null;
 
   const filtered = liveProducts.filter((product) => {
-    if (categoryKey && product.category.toLowerCase() !== categoryKey) return false;
+    if (
+      categorySlug &&
+      slugifyCategory(product.category) !== categorySlug &&
+      product.category.toLowerCase() !== categoryKey
+    ) {
+      return false;
+    }
     if (brandSet.size > 0 && !brandSet.has(product.brand.toLowerCase())) return false;
     if (storeSet.size > 0 && !product.listings.some((listing) => storeSet.has(listing.store.toLowerCase()))) {
       return false;

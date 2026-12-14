@@ -12,7 +12,7 @@ import {
 
 export const MATCH_THRESHOLD = 0.62;
 
-const SEARCH_TIMEOUT_MS = 6_000;
+const SEARCH_TIMEOUT_MS = 12_000;
 
 const DESKTOP_HEADERS = {
   'User-Agent':
@@ -595,11 +595,45 @@ const STORE_SOURCE_PATTERNS = [
   [/\bsnapdeal\b/i, 'Snapdeal'],
   [/\bsangeetha\b/i, 'Sangeetha Mobiles'],
   [/\bpoorvika\b/i, 'Poorvika'],
+  [/\btira\b/i, 'Tira'],
+  [/\bhealthkart\b/i, 'HealthKart'],
+  [/\b1mg\b|\btata\s*1mg\b/i, 'Tata 1mg'],
+  [/\bpepperfry\b/i, 'Pepperfry'],
+  [/\bikea\b/i, 'IKEA'],
+  [/\bdecathlon\b/i, 'Decathlon'],
+  [/\bblinkit\b/i, 'Blinkit'],
+  [/\bzepto\b/i, 'Zepto'],
+  [/\bswiggy\b/i, 'Swiggy Instamart'],
+  [/\bfirstcry\b/i, 'FirstCry'],
+  [/\blenskart\b/i, 'Lenskart'],
+  [/\bwakefit\b/i, 'Wakefit'],
+  [/\bcrossword\b/i, 'Crossword'],
 ];
 
 function getSerperApiKey() {
   const key = (process.env.SERPER_API_KEY || '').trim();
   return key && !key.startsWith('your_') ? key : '';
+}
+
+function formatSerperHttpError(status, providerMessage = '') {
+  const statusHint = {
+    401: 'API key was not accepted; check SERPER_API_KEY.',
+    403: 'request was forbidden; check Serper account access and key permissions.',
+    429: 'request limit or account quota was reached.',
+  }[status] || (status >= 500 ? 'Serper is temporarily unavailable.' : 'request failed.');
+  const detail = cleanText(providerMessage).slice(0, 180);
+  return `Serper HTTP ${status}: ${detail ? `${detail}. ${statusHint}` : statusHint}`;
+}
+
+function describeSerperFailure(error) {
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+    return 'Serper request timed out.';
+  }
+  const message = String(error?.message || 'Serper request failed.');
+  if (/fetch failed|ENOTFOUND|ECONNRESET|ECONNREFUSED/i.test(message)) {
+    return 'The backend could not reach the Serper API.';
+  }
+  return message;
 }
 
 export function isSerperConfigured() {
@@ -681,6 +715,7 @@ async function fetchSerperShoppingCached(
     gl = 'in',
     hl = 'en',
     num = 15,
+    page = 1,
     bypassCache = false,
   } = {}
 ) {
@@ -690,9 +725,12 @@ async function fetchSerperShoppingCached(
     return { items: [], cached: false };
   }
 
-  const safeNum = Math.max(1, Math.min(30, Number(num) || 15));
+  const safeNum = Math.max(1, Math.min(40, Number(num) || 15));
+  const safePage = Math.max(1, Math.min(10, Math.floor(Number(page) || 1)));
   const normKey = cleanQuery.toLowerCase();
-  const cacheKey = gl === 'in' && hl === 'en' ? normKey : `${normKey}|${gl}|${hl}`;
+  const cacheKey = `${normKey}${safePage > 1 ? `|p${safePage}` : ''}${
+    gl === 'in' && hl === 'en' ? '' : `|${gl}|${hl}`
+  }`;
 
   if (!bypassCache) {
     const hit = serperShoppingCache.get(cacheKey);
@@ -721,11 +759,18 @@ async function fetchSerperShoppingCached(
         gl,
         hl,
         num: Math.max(safeNum, 15),
+        ...(safePage > 1 ? { page: safePage } : {}),
       }),
       signal: controller.signal,
     });
     if (!res.ok) {
-      throw new Error(`Serper HTTP ${res.status}`);
+      const providerError = await res.json().catch(() => null);
+      throw new Error(
+        formatSerperHttpError(
+          res.status,
+          providerError?.message || providerError?.error || ''
+        )
+      );
     }
 
     const data = await res.json();
@@ -734,9 +779,15 @@ async function fetchSerperShoppingCached(
     const mapped = [];
 
     for (const item of rawItems) {
-      const rawUrl = item?.link || item?.product_link || item?.url;
-      const price = parsePrice(item?.extracted_price ?? item?.price);
       const title = cleanText(item?.title);
+      const rawUrl =
+        item?.link ||
+        item?.product_link ||
+        item?.url ||
+        (item?.productId
+          ? `https://www.google.com/search?ibp=oshop&prds=catalogid:${encodeURIComponent(item.productId)}&q=${encodeURIComponent(title || cleanQuery)}&gl=${gl}&udm=28`
+          : '');
+      const price = parsePrice(item?.extracted_price ?? item?.price);
       if (!rawUrl || !title || price === null) continue;
 
       let canonical;
@@ -847,6 +898,29 @@ const CATEGORY_SEARCH_DEFAULTS = {
   gaming: 'gaming console',
   cameras: 'mirrorless camera',
   accessories: 'usb c fast charger ssd',
+  fashion: 'Nike Adidas Puma sneakers running shoes Levi jeans',
+  'home-kitchen': 'Philips air fryer LG washing machine Dyson vacuum Prestige induction',
+  beauty: 'Minimalist niacinamide sunscreen Philips trimmer Dyson Airwrap Nykaa',
+  sports: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey',
+  books: 'Atomic Habits Psychology of Money bestseller paperback books India',
+  grocery: 'Nescafe coffee almonds Tata Tea peanut butter',
+};
+
+const CATEGORY_DISPLAY_NAMES = {
+  smartphones: 'Smartphones',
+  laptops: 'Laptops',
+  headphones: 'Headphones',
+  smartwatches: 'Smartwatches',
+  monitors: 'Monitors',
+  gaming: 'Gaming',
+  cameras: 'Cameras',
+  accessories: 'Accessories',
+  fashion: 'Fashion',
+  'home-kitchen': 'Home & Kitchen',
+  beauty: 'Beauty',
+  sports: 'Sports',
+  books: 'Books',
+  grocery: 'Grocery',
 };
 
 const KNOWN_BRANDS = [
@@ -856,6 +930,14 @@ const KNOWN_BRANDS = [
   'Gigabyte', 'Garmin', 'Amazfit', 'Fitbit', 'Noise', 'Canon', 'Nikon', 'Fujifilm',
   'GoPro', 'DJI', 'Insta360', 'Nintendo', 'PlayStation', 'Xbox', 'Anker', 'SanDisk',
   'Logitech', 'Razer', 'Keychron', 'Belkin', 'Crucial',
+  'Nike', 'Adidas', 'Puma', 'Reebok', 'Skechers', 'Crocs', 'Levi\'s', 'Allen Solly',
+  'Woodland', 'Bata', 'American Tourister', 'Samsonite', 'Skybags', 'Safari',
+  'Dyson', 'Philips', 'Prestige', 'Bajaj', 'Havells', 'Kent', 'Eureka Forbes',
+  'Milton', 'Cello', 'Wakefit', 'IKEA', 'Minimalist', 'L\'Oreal', 'Nivea', 'Mamaearth',
+  'Maybelline', 'Cetaphil', 'Garnier', 'Plum', 'Lakme', 'Himalaya',
+  'Yonex', 'Nivia', 'Cosco', 'Decathlon', 'Optimum Nutrition', 'MuscleBlaze',
+  'Nescafe', 'Tata', 'Saffola', 'Ferrero Rocher', 'Surf Excel', 'Aashirvaad', 'Fortune',
+  'Penguin', 'HarperCollins', 'Casio',
 ];
 
 export function inferBrandFromTitle(title) {
@@ -974,9 +1056,11 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
  */
 export async function searchLiveShoppingCatalog(query, options = {}) {
   const cleanQuery = cleanText(query);
+  const page = Math.max(1, Math.floor(Number(options.page) || 1));
   if (!cleanQuery) {
     return {
       query: '',
+      page,
       results: [],
       cached: false,
       source: 'serper',
@@ -986,6 +1070,7 @@ export async function searchLiveShoppingCatalog(query, options = {}) {
   if (!isSerperConfigured()) {
     return {
       query: cleanQuery,
+      page,
       results: [],
       cached: false,
       source: 'serper',
@@ -993,19 +1078,39 @@ export async function searchLiveShoppingCatalog(query, options = {}) {
     };
   }
 
-  const { items, cached } = await fetchSerperShoppingCached(cleanQuery, options);
-  const results = dedupeAndGroupCatalogOffers(items, {
-    query: cleanQuery,
-    category: options.category,
-    limit: options.limit ?? 15,
-  });
+  try {
+    const { items, cached } = await fetchSerperShoppingCached(cleanQuery, {
+      ...options,
+      page,
+    });
+    const results = dedupeAndGroupCatalogOffers(items, {
+      query: cleanQuery,
+      category: options.category,
+      limit: options.limit ?? 20,
+    });
 
-  return {
-    query: cleanQuery,
-    results,
-    cached,
-    source: 'serper',
-  };
+    return {
+      query: cleanQuery,
+      page,
+      results,
+      cached,
+      source: 'serper',
+    };
+  } catch (err) {
+    const reason =
+      err?.name === 'AbortError' || err?.name === 'TimeoutError'
+        ? 'Live Indian store search timed out — showing tracked products instead.'
+        : describeSerperFailure(err);
+    console.warn('[crossStoreMatcher:liveSearch]', reason);
+    return {
+      query: cleanQuery,
+      page,
+      results: [],
+      cached: false,
+      source: 'serper',
+      warning: reason,
+    };
+  }
 }
 
 async function runStoreAdapters(
@@ -1033,11 +1138,11 @@ async function runStoreAdapters(
     ? [...adapterPromises, searchSerpApiShopping(query, { fetchImpl, timeoutMs })]
     : adapterPromises;
 
-  if (serpEnabled) searchedStores.push('Google Shopping');
+  if (serpEnabled) searchedStores.push('Google Shopping (SerpAPI)');
 
   const settled = await Promise.allSettled(tasks);
   settled.forEach((outcome, idx) => {
-    const label = idx < selectedAdapters.length ? selectedAdapters[idx].store : 'Google Shopping';
+    const label = idx < selectedAdapters.length ? selectedAdapters[idx].store : 'Google Shopping (SerpAPI)';
     if (outcome.status === 'fulfilled' && Array.isArray(outcome.value)) {
       candidates.push(
         ...outcome.value.filter((candidate) => {
@@ -1092,7 +1197,7 @@ export async function findCrossStoreMatches(product, options = {}) {
     } catch (err) {
       warnings.push({
         store: 'Google Shopping (Serper)',
-        reason: err?.message || 'Serper search failed',
+        reason: describeSerperFailure(err),
       });
     }
   }
@@ -1174,9 +1279,11 @@ export async function discoverLiveProducts(
     timeoutMs = SEARCH_TIMEOUT_MS,
     adapters = DEFAULT_ADAPTERS,
     limit = 16,
+    page = 1,
   } = {}
 ) {
   const catLower = cleanText(category).toLowerCase();
+  const safePage = Math.max(1, Math.min(10, Math.floor(Number(page) || 1)));
   const effectiveQuery =
     cleanText(rawQuery) || CATEGORY_SEARCH_DEFAULTS[catLower] || (catLower && catLower !== 'all' ? catLower : 'popular electronics');
 
@@ -1186,7 +1293,12 @@ export async function discoverLiveProducts(
 
   if (isSerperConfigured()) {
     try {
-      const serperRes = await fetchSerperShoppingCached(effectiveQuery, { fetchImpl, timeoutMs });
+      const serperRes = await fetchSerperShoppingCached(effectiveQuery, {
+        fetchImpl,
+        timeoutMs,
+        num: Math.max(20, Number(limit) || 16),
+        page: safePage,
+      });
       if (serperRes.items.length > 0) {
         candidates = serperRes.items;
         searchedStores = Array.from(new Set(serperRes.items.map((i) => i.store).filter(Boolean)));
@@ -1194,7 +1306,7 @@ export async function discoverLiveProducts(
     } catch (err) {
       warnings.push({
         store: 'Google Shopping (Serper)',
-        reason: err?.message || 'Serper discovery failed',
+        reason: describeSerperFailure(err),
       });
     }
   }
@@ -1237,7 +1349,7 @@ export async function discoverLiveProducts(
 
     const finalCategory =
       detectedCat === 'General' && catLower && catLower !== 'all'
-        ? category.charAt(0).toUpperCase() + category.slice(1)
+        ? CATEGORY_DISPLAY_NAMES[catLower] || category.charAt(0).toUpperCase() + category.slice(1)
         : detectedCat;
 
     discovered.push({

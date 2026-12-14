@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Search, Heart, Bell, User, LogOut, ChevronDown } from 'lucide-react';
 import { useAuth, type AuthUser } from '../contexts/AuthContext';
 import { looksLikeShoppingUrl, normalizeShoppingUrl } from '../lib/api';
+import { openCommandPalette } from '../lib/commandPalette';
 import Logo from './Logo';
 
 function UserAvatar({ user, light }: { user: AuthUser; light?: boolean }) {
@@ -105,6 +106,18 @@ function UserMenu({
               Dashboard
             </Link>
             <Link
+              to="/alerts"
+              onClick={() => setDropdownOpen(false)}
+              className={
+                light
+                  ? 'flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 transition-colors'
+                  : 'flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:text-text-primary hover:bg-background transition-colors'
+              }
+            >
+              <Bell className="w-4 h-4 text-emerald-700" />
+              Alerts &amp; Channels
+            </Link>
+            <Link
               to="/wishlist"
               onClick={() => setDropdownOpen(false)}
               className={
@@ -142,6 +155,10 @@ export default function Navbar() {
   const location = useLocation();
   const { user, loading, logout } = useAuth();
   const isHome = location.pathname === '/';
+  const searchShortcut =
+    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
+      ? '⌘K'
+      : 'Ctrl K';
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,6 +184,7 @@ export default function Navbar() {
             <div className="hidden items-center gap-7 text-sm font-medium text-slate-600 md:flex">
               <a href="#features" className="hover:text-slate-950 transition-colors">Features</a>
               <a href="#categories" className="hover:text-slate-950 transition-colors">Categories</a>
+              <Link to="/compare" className="hover:text-slate-950 transition-colors">Compare</Link>
               <Link to="/drops" className="hover:text-slate-950 transition-colors">Price Drops</Link>
               <Link to="/search" className="hover:text-slate-950 transition-colors">Browse</Link>
             </div>
@@ -209,9 +227,17 @@ export default function Navbar() {
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Paste product URL or search live products..."
-              className="block w-full pl-10 pr-16 py-2.5 bg-background border border-transparent rounded-xl text-sm placeholder-text-secondary focus:border-primary focus:bg-surface focus:ring-1 focus:ring-primary outline-none transition-all duration-200"
+              className="block w-full pl-10 pr-28 py-2.5 bg-background border border-transparent rounded-xl text-sm placeholder-text-secondary focus:border-primary focus:bg-surface focus:ring-1 focus:ring-primary outline-none transition-all duration-200"
             />
-            <div className="absolute inset-y-0 right-0 pr-3 flex items-center">
+            <div className="absolute inset-y-0 right-0 pr-2.5 flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => openCommandPalette()}
+                title="Open Quick Search Palette (Ctrl+K / Cmd+K)"
+                className="hidden sm:inline-flex items-center text-[10px] font-semibold text-slate-500 hover:text-emerald-700 bg-white border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
+              >
+                {searchShortcut}
+              </button>
               <button
                 type="submit"
                 className="hidden sm:flex items-center gap-1 text-[10px] font-semibold text-text-secondary hover:text-primary bg-surface border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
@@ -224,6 +250,7 @@ export default function Navbar() {
           {/* Navigation Links */}
           <div className="hidden lg:flex items-center gap-6">
             <Link to="/categories" className="text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">Categories</Link>
+            <Link to="/compare" className="text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">Compare</Link>
             <Link to="/drops" className="text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">Price Drops</Link>
           </div>
 
@@ -233,13 +260,13 @@ export default function Navbar() {
               <Heart className="w-5 h-5" />
             </Link>
             <Link
-              to="/dashboard"
+              to="/alerts"
               className={`p-2 rounded-full transition-colors ${
-                location.pathname === '/dashboard'
+                location.pathname === '/alerts'
                   ? 'text-emerald-700 bg-emerald-50'
                   : 'text-text-secondary hover:text-emerald-700 hover:bg-emerald-50'
               }`}
-              title="Alerts & Dashboard"
+              title="Alerts & Notifications"
             >
               <Bell className="w-5 h-5" />
             </Link>

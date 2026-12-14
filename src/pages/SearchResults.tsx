@@ -38,6 +38,12 @@ import type { LiveSearchResult } from '../types/trackedProduct';
 const CATEGORY_LIVE_QUERIES: Record<string, string> = {
   smartphones: 'iPhone 15 Samsung Galaxy S24 OnePlus 5G',
   laptops: 'MacBook Air HP Pavilion ASUS Vivobook laptop',
+  fashion: 'Nike Adidas Puma sneakers running shoes Levi jeans',
+  'home-kitchen': 'Philips air fryer LG washing machine Dyson vacuum Prestige induction',
+  beauty: 'Minimalist niacinamide sunscreen Philips trimmer Dyson Airwrap perfume',
+  sports: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey',
+  books: 'Atomic Habits Psychology of Money Indian Polity bestseller books',
+  grocery: 'Nescafe coffee almonds Tata Tea peanut butter',
   headphones: 'Sony Bose JBL wireless headphones',
   smartwatches: 'Apple Watch Samsung Galaxy Watch smartwatch',
   monitors: 'LG Dell BenQ 27 inch monitor',
@@ -69,17 +75,35 @@ export default function SearchResults() {
   const [sortBy, setSortBy] = useState<'relevance' | 'price-asc' | 'price-desc' | 'drop-desc' | 'popular'>(
     'relevance'
   );
-  const [currentPage, setCurrentPage] = useState(1);
+  const [visibleCount, setVisibleCount] = useState(16);
+  const [discoverPage, setDiscoverPage] = useState(1);
+  const [autoForceLoadsUsed, setAutoForceLoadsUsed] = useState(0);
+  const [hasMoreRemoteSimilar, setHasMoreRemoteSimilar] = useState(true);
+  const [livePage, setLivePage] = useState(1);
+  const [extraLiveResults, setExtraLiveResults] = useState<LiveSearchResult[]>([]);
 
   const autoDiscoveredKeysRef = useRef<Set<string>>(new Set());
   const trackedParamRef = useRef<string>('');
   const categoryScrollerRef = useRef<HTMLDivElement>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
+  const forceCooldownRef = useRef<number>(0);
   const [canScrollCategoriesLeft, setCanScrollCategoriesLeft] = useState(false);
   const [canScrollCategoriesRight, setCanScrollCategoriesRight] = useState(false);
 
+  const { data: stats } = useQuery({
+    queryKey: ['product-stats'],
+    queryFn: fetchProductStats,
+    staleTime: 30_000,
+  });
+
   // Reset filters when query/category changes
   useEffect(() => {
-    setCurrentPage(1);
+    setVisibleCount(16);
+    setDiscoverPage(1);
+    setAutoForceLoadsUsed(0);
+    setHasMoreRemoteSimilar(true);
+    setLivePage(1);
+    setExtraLiveResults([]);
     setSelectedBrands([]);
     setMinPrice('');
     setMaxPrice('');
@@ -107,12 +131,6 @@ export default function SearchResults() {
       observer.disconnect();
     };
   }, [categoryParam, stats]);
-
-  const { data: stats } = useQuery({
-    queryKey: ['product-stats'],
-    queryFn: fetchProductStats,
-    staleTime: 30_000,
-  });
 
   const { data: wishlist = [] } = useQuery({
     queryKey: ['wishlist'],
@@ -170,13 +188,21 @@ export default function SearchResults() {
   });
 
   const discoverMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (pageToLoad?: number) =>
       discoverLiveProducts({
         query: queryParam || undefined,
         category: categoryParam !== 'all' ? categoryParam : undefined,
-        limit: 12,
+        limit: 16,
+        page: pageToLoad ?? discoverPage,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, pageToLoad) => {
+      const usedPage = pageToLoad ?? discoverPage;
+      setDiscoverPage(usedPage + 1);
+      if (res.products.length === 0) {
+        setHasMoreRemoteSimilar(false);
+      } else {
+        setVisibleCount((prev) => prev + res.products.length);
+      }
       if (res.warnings?.length > 0) {
         const failedStores = res.warnings.map((w) => w.store).join(', ');
         setDiscoverNotices([
@@ -192,6 +218,24 @@ export default function SearchResults() {
       setDiscoverNotices([
         extractApiError(err, 'Live store discovery failed. Paste a direct product URL above.').message,
       ]);
+    },
+  });
+
+  const loadMoreLivePageMutation = useMutation({
+    mutationFn: (nextPage: number) =>
+      fetchLiveSearch(
+        effectiveLiveQuery,
+        categoryParam !== 'all' ? categoryParam : undefined,
+        nextPage
+      ),
+    onSuccess: (res, nextPage) => {
+      setLivePage(nextPage);
+      if (res.results?.length) {
+        setExtraLiveResults((prev) => {
+          const existingIds = new Set(prev.map((i) => i.id));
+          return [...prev, ...res.results.filter((i) => !existingIds.has(i.id))];
+        });
+      }
     },
   });
 
@@ -278,7 +322,13 @@ export default function SearchResults() {
   });
 
   const filteredLiveResults = useMemo(() => {
-    const raw = liveSearchData?.results || [];
+    const mergedLive = [...(liveSearchData?.results || []), ...extraLiveResults];
+    const seenLive = new Set<string>();
+    const raw = mergedLive.filter((item) => {
+      if (seenLive.has(item.id)) return false;
+      seenLive.add(item.id);
+      return true;
+    });
     const minNum = minPrice ? Number(minPrice) : null;
     const maxNum = maxPrice ? Number(maxPrice) : null;
 
@@ -318,7 +368,15 @@ export default function SearchResults() {
       return [...filtered].sort((a, b) => b.price - a.price);
     }
     return filtered;
-  }, [liveSearchData?.results, selectedBrands, selectedStores, minPrice, maxPrice, sortBy]);
+  }, [
+    liveSearchData?.results,
+    extraLiveResults,
+    selectedBrands,
+    selectedStores,
+    minPrice,
+    maxPrice,
+    sortBy,
+  ]);
 
   // Auto-discover once only when browsing a category pill without a keyword search
   useEffect(() => {
@@ -331,7 +389,7 @@ export default function SearchResults() {
     if (autoDiscoveredKeysRef.current.has(key)) return;
 
     autoDiscoveredKeysRef.current.add(key);
-    triggerDiscover();
+    triggerDiscover(1);
   }, [
     trimmedQuery,
     isLoading,
@@ -355,8 +413,8 @@ export default function SearchResults() {
         maxPrice,
         onlyDrops: hasPriceDropOnly,
         sort: sortBy,
-        page: currentPage,
-        limit: ITEMS_PER_PAGE,
+        page: 1,
+        limit: Math.max(ITEMS_PER_PAGE, visibleCount),
       }),
     [
       searchData?.products,
@@ -368,13 +426,56 @@ export default function SearchResults() {
       maxPrice,
       hasPriceDropOnly,
       sortBy,
-      currentPage,
+      visibleCount,
     ]
   );
 
   const products = mergedResult.products;
   const totalItems = mergedResult.total;
-  const totalPages = mergedResult.totalPages;
+  const hasMoreLocal = products.length < totalItems;
+
+  // Infinite scroll & force-load-more similar products when reaching bottom sentinel
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry?.isIntersecting) return;
+        if (isLoading || isDiscovering || hasActiveFilters) return;
+
+        if (hasMoreLocal) {
+          setVisibleCount((prev) => prev + ITEMS_PER_PAGE);
+          return;
+        }
+
+        const now = Date.now();
+        if (
+          hasMoreRemoteSimilar &&
+          autoForceLoadsUsed < 3 &&
+          now - forceCooldownRef.current > 2500
+        ) {
+          forceCooldownRef.current = now;
+          setAutoForceLoadsUsed((prev) => prev + 1);
+          triggerDiscover(discoverPage);
+        }
+      },
+      { rootMargin: '220px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    hasMoreLocal,
+    hasMoreRemoteSimilar,
+    autoForceLoadsUsed,
+    discoverPage,
+    isLoading,
+    isDiscovering,
+    hasActiveFilters,
+    triggerDiscover,
+  ]);
 
   const catalogStats = useMemo(() => getCatalogStats(stats), [stats]);
   const availableBrands = useMemo(() => {
@@ -413,14 +514,14 @@ export default function SearchResults() {
   }, [searchData?.filterOptions?.stores, liveSearchData?.results]);
 
   const handleBrandToggle = (brand: string) => {
-    setCurrentPage(1);
+    setVisibleCount(ITEMS_PER_PAGE);
     setSelectedBrands((prev) =>
       prev.includes(brand) ? prev.filter((b) => b !== brand) : [...prev, brand]
     );
   };
 
   const handleStoreToggle = (store: string) => {
-    setCurrentPage(1);
+    setVisibleCount(ITEMS_PER_PAGE);
     setSelectedStores((prev) =>
       prev.includes(store) ? prev.filter((s) => s !== store) : [...prev, store]
     );
@@ -444,7 +545,7 @@ export default function SearchResults() {
     setSelectedStores([]);
     setHasPriceDropOnly(false);
     setSortBy('relevance');
-    setCurrentPage(1);
+    setVisibleCount(ITEMS_PER_PAGE);
   };
 
   const currentCategoryObj = CATEGORIES.find((c) => c.id === categoryParam);
@@ -458,32 +559,30 @@ export default function SearchResults() {
       {/* Category Navigation Pills */}
       <div className="relative mb-6">
         <div ref={categoryScrollerRef} className="flex items-center gap-2 overflow-x-auto pb-4 scrollbar-none">
-        <button
-          onClick={() => handleCategorySelect('all')}
-          className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${
-            categoryParam === 'all'
+          <button
+            onClick={() => handleCategorySelect('all')}
+            className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${categoryParam === 'all'
               ? 'bg-emerald-700 text-white shadow-sm'
               : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
-          }`}
-        >
-          All Categories ({catalogStats.total})
-        </button>
-        {CATEGORIES.map((cat) => (
-          <button
-            key={cat.id}
-            onClick={() => handleCategorySelect(cat.id)}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${
-              categoryParam === cat.id
+              }`}
+          >
+            All Categories ({catalogStats.total})
+          </button>
+          {CATEGORIES.map((cat) => (
+            <button
+              key={cat.id}
+              onClick={() => handleCategorySelect(cat.id)}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${categoryParam === cat.id
                 ? 'bg-emerald-700 text-white shadow-sm'
                 : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
-            }`}
-          >
-            <cat.icon className="w-4 h-4" />
-            <span>
-              {cat.name} ({categoryCounts[cat.id] || 0})
-            </span>
-          </button>
-        ))}
+                }`}
+            >
+              <cat.icon className="w-4 h-4" />
+              <span>
+                {cat.name} ({categoryCounts[cat.id] || 0})
+              </span>
+            </button>
+          ))}
         </div>
         {canScrollCategoriesLeft && (
           <button
@@ -534,7 +633,7 @@ export default function SearchResults() {
                   checked={hasPriceDropOnly}
                   onChange={(e) => {
                     setHasPriceDropOnly(e.target.checked);
-                    setCurrentPage(1);
+                    setVisibleCount(ITEMS_PER_PAGE);
                   }}
                   className="w-4 h-4 rounded text-emerald-700 focus:ring-emerald-600 border-border cursor-pointer"
                 />
@@ -551,7 +650,7 @@ export default function SearchResults() {
                   value={minPrice}
                   onChange={(e) => {
                     setMinPrice(e.target.value);
-                    setCurrentPage(1);
+                    setVisibleCount(ITEMS_PER_PAGE);
                   }}
                   className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
                 />
@@ -562,7 +661,7 @@ export default function SearchResults() {
                   value={maxPrice}
                   onChange={(e) => {
                     setMaxPrice(e.target.value);
-                    setCurrentPage(1);
+                    setVisibleCount(ITEMS_PER_PAGE);
                   }}
                   className="w-full bg-background border border-border rounded-lg px-3 py-1.5 text-sm focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
                 />
@@ -591,20 +690,18 @@ export default function SearchResults() {
                       >
                         <div className="flex items-center gap-2.5">
                           <div
-                            className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                              isChecked
-                                ? 'bg-emerald-700 border-emerald-700'
-                                : 'border-border group-hover:border-emerald-400 bg-background'
-                            }`}
+                            className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isChecked
+                              ? 'bg-emerald-700 border-emerald-700'
+                              : 'border-border group-hover:border-emerald-400 bg-background'
+                              }`}
                           >
                             {isChecked && <Check className="w-3 h-3 text-white stroke-[3]" />}
                           </div>
                           <span
-                            className={`text-sm ${
-                              isChecked
-                                ? 'font-medium text-text-primary'
-                                : 'text-text-secondary group-hover:text-text-primary'
-                            }`}
+                            className={`text-sm ${isChecked
+                              ? 'font-medium text-text-primary'
+                              : 'text-text-secondary group-hover:text-text-primary'
+                              }`}
                           >
                             {brand}
                           </span>
@@ -634,20 +731,18 @@ export default function SearchResults() {
                       className="flex items-center gap-2.5 cursor-pointer py-1 px-1.5 rounded-lg hover:bg-background transition-colors group"
                     >
                       <div
-                        className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                          isChecked
-                            ? 'bg-emerald-700 border-emerald-700'
-                            : 'border-border group-hover:border-emerald-400 bg-background'
-                        }`}
+                        className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${isChecked
+                          ? 'bg-emerald-700 border-emerald-700'
+                          : 'border-border group-hover:border-emerald-400 bg-background'
+                          }`}
                       >
                         {isChecked && <Check className="w-3 h-3 text-white stroke-[3]" />}
                       </div>
                       <span
-                        className={`text-sm ${
-                          isChecked
-                            ? 'font-medium text-text-primary'
-                            : 'text-text-secondary group-hover:text-text-primary'
-                        }`}
+                        className={`text-sm ${isChecked
+                          ? 'font-medium text-text-primary'
+                          : 'text-text-secondary group-hover:text-text-primary'
+                          }`}
                       >
                         {store}
                       </span>
@@ -673,8 +768,7 @@ export default function SearchResults() {
                     : 'All Tracked Products'}
               </h1>
               <p className="text-sm text-text-secondary">
-                Showing {totalItems === 0 ? 0 : (currentPage - 1) * ITEMS_PER_PAGE + 1} -{' '}
-                {Math.min(currentPage * ITEMS_PER_PAGE, totalItems)} of {totalItems} items
+                Showing {products.length} of {totalItems} items
                 {currentCategoryObj && ` in ${currentCategoryObj.name}`}
               </p>
             </div>
@@ -682,7 +776,7 @@ export default function SearchResults() {
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => triggerDiscover()}
+                onClick={() => triggerDiscover(discoverPage)}
                 disabled={isDiscovering}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold transition-colors disabled:opacity-60 cursor-pointer"
               >
@@ -696,7 +790,7 @@ export default function SearchResults() {
                   value={sortBy}
                   onChange={(e) => {
                     setSortBy(e.target.value as typeof sortBy);
-                    setCurrentPage(1);
+                    setVisibleCount(ITEMS_PER_PAGE);
                   }}
                   className="bg-background border border-border rounded-xl px-3 py-2 text-sm text-text-primary focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none cursor-pointer shadow-sm transition-all"
                 >
@@ -773,7 +867,7 @@ export default function SearchResults() {
           )}
 
           {/* Product Grid */}
-          {isLoading || isDiscovering ? (
+          {isLoading || (isDiscovering && products.length === 0) ? (
             <div className="bg-surface border border-border rounded-2xl p-12 text-center flex flex-col items-center">
               <Loader2 className="w-10 h-10 text-emerald-700 animate-spin mb-4" />
               <h3 className="text-base font-semibold text-text-primary mb-1">
@@ -787,75 +881,57 @@ export default function SearchResults() {
             </div>
           ) : products.length > 0 ? (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-8">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mb-6">
                 {products.map((p) => (
                   <ProductCard key={p.id} product={p} isWishlisted={wishlistIds.has(p.id)} />
                 ))}
               </div>
 
-              {/* Pagination Controls */}
-              {totalPages > 1 && (
-                <div className="flex items-center justify-between border-t border-border pt-6 mt-6">
-                  <button
-                    disabled={currentPage === 1}
-                    onClick={() => {
-                      setCurrentPage((p) => Math.max(1, p - 1));
-                      window.scrollTo({ top: 120, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-surface border border-border rounded-xl text-sm font-medium text-text-primary hover:border-emerald-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                    <span>Previous</span>
-                  </button>
-
-                  <div className="flex items-center gap-1.5">
-                    {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => {
-                      if (
-                        page === 1 ||
-                        page === totalPages ||
-                        (page >= currentPage - 1 && page <= currentPage + 1)
-                      ) {
-                        return (
-                          <button
-                            key={page}
-                            onClick={() => {
-                              setCurrentPage(page);
-                              window.scrollTo({ top: 120, behavior: 'smooth' });
-                            }}
-                            className={`w-10 h-10 rounded-xl text-sm font-semibold transition-all ${
-                              currentPage === page
-                                ? 'bg-emerald-700 text-white shadow-sm'
-                                : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
-                            }`}
-                          >
-                            {page}
-                          </button>
-                        );
-                      }
-                      if (page === currentPage - 2 || page === currentPage + 2) {
-                        return (
-                          <span key={page} className="px-1 text-text-secondary">
-                            ...
-                          </span>
-                        );
-                      }
-                      return null;
-                    })}
+              {/* Scroll Sentinel & Force Load More Similar Products */}
+              <div
+                ref={loadMoreSentinelRef}
+                className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-border bg-surface/80 px-5 py-6 text-center mb-8"
+              >
+                {isDiscovering ? (
+                  <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-800">
+                    <Loader2 className="w-5 h-5 animate-spin text-emerald-700" />
+                    <span>
+                      Loading more similar{' '}
+                      {currentCategoryObj ? currentCategoryObj.name.toLowerCase() : 'products'} from
+                      Indian stores...
+                    </span>
                   </div>
-
-                  <button
-                    disabled={currentPage === totalPages}
-                    onClick={() => {
-                      setCurrentPage((p) => Math.min(totalPages, p + 1));
-                      window.scrollTo({ top: 120, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-surface border border-border rounded-xl text-sm font-medium text-text-primary hover:border-emerald-300 disabled:opacity-40 disabled:pointer-events-none transition-colors"
-                  >
-                    <span>Next</span>
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
+                ) : (
+                  <>
+                    <p className="text-xs text-text-secondary">
+                      Showing <strong className="text-text-primary">{products.length}</strong> of{' '}
+                      <strong className="text-text-primary">{totalItems}</strong> tracked{' '}
+                      {currentCategoryObj ? currentCategoryObj.name.toLowerCase() : 'products'}
+                      {hasMoreLocal
+                        ? ' — keep scrolling to load more'
+                        : ' — scroll or click below to discover more similar products'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (hasMoreLocal) {
+                          setVisibleCount((prev) => prev + ITEMS_PER_PAGE);
+                        } else {
+                          triggerDiscover(discoverPage);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-800 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>
+                        {hasMoreLocal
+                          ? `Show More Products (${totalItems - products.length} more ready)`
+                          : `Load More Similar ${currentCategoryObj ? currentCategoryObj.name : 'Products'}`}
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
             </>
           ) : !trimmedQuery ? (
             <div className="bg-surface border border-border rounded-2xl p-12 text-center flex flex-col items-center">
@@ -879,7 +955,7 @@ export default function SearchResults() {
                 )}
                 <button
                   type="button"
-                  onClick={() => triggerDiscover()}
+                  onClick={() => triggerDiscover(discoverPage)}
                   className="inline-flex items-center gap-2 px-6 py-2.5 bg-emerald-700 text-white font-semibold rounded-xl text-sm hover:bg-emerald-800 transition-all shadow-sm cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4" />
@@ -957,104 +1033,127 @@ export default function SearchResults() {
                   </button>
                 </div>
               ) : filteredLiveResults.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                  {filteredLiveResults.map((item) => {
-                    const isTrackingThis = trackingLiveId === item.id;
-                    const dealHref = item.affiliateUrl || item.url;
-                    return (
-                      <div
-                        key={item.id}
-                        className="group bg-surface border border-border rounded-xl p-4 flex flex-col h-full transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-200"
-                      >
-                        <div className="relative aspect-[4/3] w-full mb-3.5 rounded-lg overflow-hidden flex items-center justify-center p-3 bg-background/60">
-                          <ProductImage
-                            src={item.image}
-                            alt={item.title}
-                            fallbackLabel={item.store}
-                            className="w-full h-full object-contain mix-blend-multiply transition-transform duration-200 group-hover:scale-105"
-                            iconClassName="w-10 h-10 text-emerald-700/40 mb-1"
-                            labelClassName="text-xs font-medium text-text-secondary"
-                          />
-                          {item.storeCount > 1 && (
-                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-700 text-white shadow-sm">
-                              {item.storeCount} stores
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 mb-1.5">
-                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-800">
-                            <LogoBadge src={getStoreLogo(item.store, item.url)} alt={item.store} size="sm" />
-                            <span>{item.store}</span>
-                          </span>
-                          {item.rating !== null && (
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600">
-                              <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                              <span>{item.rating.toFixed(1)}</span>
-                              {item.ratingCount !== null && (
-                                <span className="text-[11px] font-normal text-text-secondary">
-                                  ({item.ratingCount.toLocaleString('en-IN')})
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-
-                        <h3 className="font-medium text-text-primary text-sm leading-snug line-clamp-2 mb-2">
-                          {item.title}
-                        </h3>
-
-                        <div className="mt-auto pt-2">
-                          <div className="text-xl font-bold text-text-primary">
-                            ₹{Number(item.price || 0).toLocaleString('en-IN')}
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                    {filteredLiveResults.map((item) => {
+                      const isTrackingThis = trackingLiveId === item.id;
+                      const dealHref = item.affiliateUrl || item.url;
+                      return (
+                        <div
+                          key={item.id}
+                          className="group bg-surface border border-border rounded-xl p-4 flex flex-col h-full transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:border-emerald-200"
+                        >
+                          <div className="relative aspect-[4/3] w-full mb-3.5 rounded-lg overflow-hidden flex items-center justify-center p-3 bg-background/60">
+                            <ProductImage
+                              src={item.image}
+                              alt={item.title}
+                              fallbackLabel={item.store}
+                              className="w-full h-full object-contain mix-blend-multiply transition-transform duration-200 group-hover:scale-105"
+                              iconClassName="w-10 h-10 text-emerald-700/40 mb-1"
+                              labelClassName="text-xs font-medium text-text-secondary"
+                            />
+                            {item.storeCount > 1 && (
+                              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-700 text-white shadow-sm">
+                                {item.storeCount} stores
+                              </span>
+                            )}
                           </div>
-                          {item.shipping ? (
-                            <div className="text-[11px] text-emerald-700 font-medium mt-0.5 line-clamp-1">
-                              {item.shipping}
-                            </div>
-                          ) : (
-                            <div className="text-[11px] text-text-secondary mt-0.5">
-                              {item.storeCount > 1
-                                ? `Best of ${item.storeCount} matching stores`
-                                : 'Live Indian store offer'}
-                            </div>
-                          )}
 
-                          <div className="mt-3.5 flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => liveTrackMutation.mutate(item)}
-                              disabled={Boolean(trackingLiveId)}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
-                            >
-                              {isTrackingThis ? (
-                                <>
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  <span>Tracking...</span>
-                                </>
-                              ) : (
-                                <>
-                                  <GitCompareArrows className="w-3.5 h-3.5" />
-                                  <span>Track &amp; Compare</span>
-                                </>
-                              )}
-                            </button>
-                            <a
-                              href={dealHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-lg border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors shrink-0"
-                              title={`View deal on ${item.store}`}
-                            >
-                              <span>View Deal</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 text-slate-800">
+                              <LogoBadge src={getStoreLogo(item.store, item.url)} alt={item.store} size="sm" />
+                              <span>{item.store}</span>
+                            </span>
+                            {item.rating !== null && (
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-600">
+                                <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                                <span>{item.rating.toFixed(1)}</span>
+                                {item.ratingCount !== null && (
+                                  <span className="text-[11px] font-normal text-text-secondary">
+                                    ({item.ratingCount.toLocaleString('en-IN')})
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                          </div>
+
+                          <h3 className="font-medium text-text-primary text-sm leading-snug line-clamp-2 mb-2">
+                            {item.title}
+                          </h3>
+
+                          <div className="mt-auto pt-2">
+                            <div className="text-xl font-bold text-text-primary">
+                              ₹{Number(item.price || 0).toLocaleString('en-IN')}
+                            </div>
+                            {item.shipping ? (
+                              <div className="text-[11px] text-emerald-700 font-medium mt-0.5 line-clamp-1">
+                                {item.shipping}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-text-secondary mt-0.5">
+                                {item.storeCount > 1
+                                  ? `Best of ${item.storeCount} matching stores`
+                                  : 'Live Indian store offer'}
+                              </div>
+                            )}
+
+                            <div className="mt-3.5 flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => liveTrackMutation.mutate(item)}
+                                disabled={Boolean(trackingLiveId)}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                {isTrackingThis ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>Tracking...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <GitCompareArrows className="w-3.5 h-3.5" />
+                                    <span>Track &amp; Compare</span>
+                                  </>
+                                )}
+                              </button>
+                              <a
+                                href={dealHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center justify-center gap-1 py-2 px-2.5 rounded-lg border border-border bg-background hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors shrink-0"
+                                title={`View deal on ${item.store}`}
+                              >
+                                <span>View Deal</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      disabled={loadMoreLivePageMutation.isPending}
+                      onClick={() => loadMoreLivePageMutation.mutate(livePage + 1)}
+                      className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-white px-5 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm hover:bg-emerald-50 disabled:opacity-60 transition-colors cursor-pointer"
+                    >
+                      {loadMoreLivePageMutation.isPending ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
+                          <span>Loading more live offers...</span>
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw className="w-4 h-4" />
+                          <span>Load More Live Offers</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
               ) : (
                 products.length === 0 && (
                   <div className="bg-surface border border-border rounded-2xl p-10 text-center flex flex-col items-center">

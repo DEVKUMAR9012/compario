@@ -75,6 +75,12 @@ export interface ProductSummary {
   listingsCount: number;
 }
 
+export interface AlertChannelsConfig {
+  email: boolean;
+  whatsapp: boolean;
+  telegram: boolean;
+}
+
 export interface PriceAlertItem {
   id: string;
   userId: string;
@@ -84,6 +90,8 @@ export interface PriceAlertItem {
   isActive: boolean;
   triggeredAt: string | null;
   lastNotifiedPrice: number | null;
+  channels?: AlertChannelsConfig;
+  lastDelivery?: Partial<Record<'email' | 'whatsapp' | 'telegram', string>>;
   createdAt: string | null;
   updatedAt: string | null;
   product: ProductSummary | null;
@@ -116,6 +124,7 @@ export interface DashboardSummary {
   alerts: PriceAlertItem[];
   wishlist: WishlistEntry[];
   recentDrops: TrackedProduct[];
+  topMultiStoreSavings?: MultiStoreSavingsProduct[];
 }
 
 export interface FetchProductsParams {
@@ -162,8 +171,17 @@ export interface CatalogStats {
 export interface DiscoverResponse {
   products: TrackedProduct[];
   discoveredCount: number;
+  page?: number;
   searchedStores: string[];
   warnings: { store: string; reason: string }[];
+}
+
+export interface SimilarProductsResponse {
+  products: TrackedProduct[];
+  total: number;
+  page: number;
+  limit: number;
+  hasMoreLocal: boolean;
 }
 
 export interface CompareResponse {
@@ -227,6 +245,15 @@ export interface AlertChannelsResponse {
   email: {
     address: string;
     configured: boolean;
+    enabled: boolean;
+  };
+  whatsapp: {
+    phone: string;
+    hasApiKey: boolean;
+    serverProvider: string | null;
+    provider: string | null;
+    connected: boolean;
+    enabled: boolean;
   };
   telegram: {
     chatId: string;
@@ -234,6 +261,7 @@ export interface AlertChannelsResponse {
     botUsername: string;
     botConfigured: boolean;
     connected: boolean;
+    enabled: boolean;
   };
 }
 
@@ -242,4 +270,11 @@ export interface TestNotificationResponse {
   productTitle: string;
   email: { sent: boolean; simulated?: boolean };
   telegram: { sent: boolean; simulated?: boolean; error?: string };
+  whatsapp: {
+    sent: boolean;
+    simulated?: boolean;
+    provider?: string;
+    waMeUrl?: string;
+    error?: string;
+  };
 }

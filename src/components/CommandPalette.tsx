@@ -39,12 +39,6 @@ interface PaletteRow {
   live?: LiveSearchResult;
 }
 
-export function openCommandPalette() {
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('compario:open-command-palette'));
-  }
-}
-
 export default function CommandPalette() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);

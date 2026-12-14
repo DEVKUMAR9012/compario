@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type {
+  AlertChannelsConfig,
   AlertChannelsResponse,
   CatalogStats,
   CompareResponse,
@@ -10,6 +11,7 @@ import type {
   MultiStoreSavingsProduct,
   PriceAlertItem,
   SearchProductsResponse,
+  SimilarProductsResponse,
   StoreListing,
   TestNotificationResponse,
   TrackFallbackPayload,
@@ -139,14 +141,24 @@ export async function trackFromSearch(payload: {
 
 export async function fetchLiveSearch(
   query: string,
-  category?: string
-): Promise<LiveSearchResponse> {
+  category?: string,
+  page = 1
+): Promise<LiveSearchResponse & { page?: number }> {
   const res = await api.get('/products/live-search', {
     params: {
       q: query,
       ...(category && category !== 'all' ? { category } : {}),
+      ...(page > 1 ? { page } : {}),
     },
   });
+  return res.data;
+}
+
+export async function fetchSimilarProducts(
+  idOrSlug: string,
+  params: { limit?: number; page?: number; discoverPage?: number } = {}
+): Promise<SimilarProductsResponse> {
+  const res = await api.get(`/products/${encodeURIComponent(idOrSlug)}/similar`, { params });
   return res.data;
 }
 
@@ -166,6 +178,7 @@ export async function discoverLiveProducts(params: {
   query?: string;
   category?: string;
   limit?: number;
+  page?: number;
 }): Promise<DiscoverResponse> {
   const res = await api.post('/products/discover', params);
   return res.data;
@@ -225,9 +238,22 @@ export async function fetchAlerts(): Promise<PriceAlertItem[]> {
 
 export async function createOrUpdateAlert(
   productId: string,
-  targetPrice: number
+  targetPrice: number,
+  channels?: AlertChannelsConfig
 ): Promise<{ alert: PriceAlertItem; alreadyBelowTarget: boolean }> {
-  const res = await api.post('/alerts', { productId, targetPrice });
+  const res = await api.post('/alerts', {
+    productId,
+    targetPrice,
+    ...(channels ? { channels } : {}),
+  });
+  return res.data;
+}
+
+export async function updateAlertChannels(
+  alertId: string,
+  channels: AlertChannelsConfig
+): Promise<{ alert: PriceAlertItem }> {
+  const res = await api.patch(`/alerts/${encodeURIComponent(alertId)}/channels`, channels);
   return res.data;
 }
 
@@ -262,6 +288,24 @@ export async function updateTelegramChannel(
   username = ''
 ): Promise<{ telegram: AlertChannelsResponse['telegram'] }> {
   const res = await api.post('/alerts/channels/telegram', { chatId, username });
+  return res.data;
+}
+
+export async function updateWhatsAppChannel(
+  phone: string,
+  apiKey?: string
+): Promise<{ whatsapp: AlertChannelsResponse['whatsapp'] }> {
+  const res = await api.post('/alerts/channels/whatsapp', {
+    phone,
+    ...(apiKey !== undefined ? { apiKey } : {}),
+  });
+  return res.data;
+}
+
+export async function updateAlertPreferences(
+  prefs: Partial<AlertChannelsConfig>
+): Promise<{ preferences: AlertChannelsConfig }> {
+  const res = await api.post('/alerts/channels/preferences', prefs);
   return res.data;
 }
 

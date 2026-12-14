@@ -46,6 +46,18 @@ const STORE_PATTERNS = [
   { match: (h) => h.includes('titan.co.in') || h === 'titanworld.com', name: 'Titan' },
   { match: (h) => h.includes('sangeethamobiles.'), name: 'Sangeetha Mobiles' },
   { match: (h) => h.includes('poorvika.'), name: 'Poorvika' },
+  { match: (h) => h.includes('tirabeauty.'), name: 'Tira' },
+  { match: (h) => h.includes('healthkart.'), name: 'HealthKart' },
+  { match: (h) => h.includes('1mg.'), name: 'Tata 1mg' },
+  { match: (h) => h.includes('pepperfry.'), name: 'Pepperfry' },
+  { match: (h) => h.includes('ikea.'), name: 'IKEA' },
+  { match: (h) => h.includes('decathlon.'), name: 'Decathlon' },
+  { match: (h) => h.includes('firstcry.'), name: 'FirstCry' },
+  { match: (h) => h.includes('lenskart.'), name: 'Lenskart' },
+  { match: (h) => h.includes('wakefit.'), name: 'Wakefit' },
+  { match: (h) => h.includes('blinkit.'), name: 'Blinkit' },
+  { match: (h) => h.includes('zepto'), name: 'Zepto' },
+  { match: (h) => h.includes('crossword.'), name: 'Crossword' },
 ];
 
 const NAMED_HTML_ENTITIES = {
@@ -473,12 +485,28 @@ export function classifyCategory(title = '', url = '', contextText = '') {
       pattern: /\b(iphones?|smartphones?|galaxy s\d+|galaxy a\d+|galaxy z|pixel \d+|oneplus \d+|oneplus nord|redmi|realme|poco|iqoo|vivo|oppo|nothing phone|motorola edge|moto g)\b/,
     },
     {
-      category: 'Fashion',
-      pattern: /\b(t-?shirts?|shirts?|jeans|trousers?|sneakers?|shoes|kurtas?|sarees?|dresses|jackets?|hoodies?|apparel|footwear|handbags?|backpacks?)\b/,
+      category: 'Beauty',
+      pattern: /\b(sunscreens?|moisturi[sz]ers?|face\s*serums?|niacinamide|vitamin\s*c\s*serum|face\s*wash(?:es)?|cleansers?|shampoos?|conditioners?|perfumes?|eau\s*de\s*parfum|deodorants?|trimmers?|beard\s*trimmers?|hair\s*dryers?|straighteners?|airwraps?|lipsticks?|foundations?|mascaras?|skincare|cosmetics?|body\s*lotions?|grooming\s*kits?)\b/,
     },
     {
-      category: 'Home & Appliances',
-      pattern: /\b(refrigerators?|washing machines?|air conditioners?|microwaves?|dishwashers?|vacuum cleaners?|air fryers?|mixer grinders?|water purifiers?|smart tvs?|qled tvs?|oled tvs?|televisions?)\b/,
+      category: 'Books',
+      pattern: /\b(paperbacks?|hardcovers?|atomic\s*habits|psychology\s*of\s*money|indian\s*polity|laxmikanth|ncert|novels?|fiction\s*books?|self[- ]help\s*books?|upsc|textbooks?|study\s*guides?|bestsellers?|stationery|fountain\s*pens?)\b/,
+    },
+    {
+      category: 'Grocery',
+      pattern: /\b(instant\s*coffee|coffee\s*powder|coffee\s*beans|nescafe|tata\s*tea|green\s*tea|almonds|cashews|walnuts|olive\s*oil|cooking\s*oil|mustard\s*oil|desi\s*ghee|basmati\s*rice|oats|muesli|peanut\s*butter|cornflakes|chocolates?|ferrero\s*rocher|detergents?|surf\s*excel|dishwash\s*gel|laundry\s*pods?|grocery)\b/,
+    },
+    {
+      category: 'Sports',
+      pattern: /\b(dumbbells?|barbells?|kettlebells?|treadmills?|exercise\s*bikes?|yoga\s*mats?|badminton\s*rackets?|shuttlecocks?|cricket\s*bats?|footballs?|basketballs?|bicycles?|mountain\s*bikes?|whey\s*protein|creatine|mass\s*gainer|skipping\s*ropes?|resistance\s*bands?|fitness\s*gear|sportswear)\b/,
+    },
+    {
+      category: 'Fashion',
+      pattern: /\b(t-?shirts?|polo\s*shirts?|shirts?|jeans|denim|trousers?|chinos|sneakers?|running\s*shoes?|casual\s*shoes?|formal\s*shoes?|shoes|sandals?|clogs?|crocs|loafers?|slippers?|kurtas?|kurtis?|sarees?|lehengas?|dresses|jackets?|hoodies?|sweatshirts?|apparel|footwear|handbags?|tote\s*bags?|backpacks?|luggage|suitcases?|sunglasses|belts|wallets?)\b/,
+    },
+    {
+      category: 'Home & Kitchen',
+      pattern: /\b(refrigerators?|washing\s*machines?|air\s*conditioners?|split\s*ac|inverter\s*ac|microwaves?|otg\s*ovens?|dishwashers?|vacuum\s*cleaners?|robot\s*vacuums?|air\s*fryers?|mixer\s*grinders?|blenders?|juicers?|induction\s*cooktops?|water\s*purifiers?|ro\s*purifiers?|rice\s*cookers?|coffee\s*makers?|pressure\s*cookers?|cookware|non-?stick\s*pans?|mattress(?:es)?|office\s*chairs?|study\s*desks?|recliners?|smart\s*tvs?|qled\s*tvs?|oled\s*tvs?|televisions?|ceiling\s*fans?|air\s*purifiers?)\b/,
     },
   ];
 
@@ -823,14 +851,14 @@ export function extractSpecsFromTitle(title = '', _category = '') {
     out.RAM = `${ramExplicit[1]} GB`;
   } else if (ramPlusMatch) {
     out.RAM = `${ramPlusMatch[1]} GB`;
-    out.Storage = ramPlusMatch[2].replace(/\s+/g, ' ').toUpperCase();
+    out.Storage = ramPlusMatch[2].replace(/^(\d+)\s*(GB|TB)$/i, (_, n, u) => `${n} ${u.toUpperCase()}`);
   }
 
   if (!out.Storage) {
     const storageMatches = Array.from(raw.matchAll(/\b(64|128|256|512|1024)\s*GB\b|\b(1|2|4)\s*TB\b/gi));
     if (storageMatches.length > 0) {
       const m = storageMatches[storageMatches.length - 1];
-      out.Storage = m[0].replace(/\s+/g, ' ').toUpperCase();
+      out.Storage = m[0].replace(/^(\d+)\s*(GB|TB)$/i, (_, n, u) => `${n} ${u.toUpperCase()}`);
     }
   }
 

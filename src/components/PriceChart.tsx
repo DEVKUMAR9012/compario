@@ -27,7 +27,6 @@ interface PriceChartProps {
   listings?: StoreListing[];
   currentBestPrice?: number;
   currentBestStore?: string;
-  avgPrice90D?: number;
   lowestPrice?: number;
   userTargetPrice?: number;
   onSetPriceAlert?: () => void;
@@ -60,6 +59,7 @@ interface CustomTooltipProps {
   payload?: TooltipRow[];
   label?: number | string;
   averagePrice: number | null;
+  averageLabel: string;
   todayDayKey: string;
   storeLabels: Map<string, string>;
 }
@@ -74,6 +74,10 @@ const DAYS_MAP: Record<Exclude<Range, 'ALL'>, number> = {
 
 const STORE_LINE_COLORS = ['#059669', '#334155', '#0f766e', '#0284c7', '#d97706', '#475569'];
 const BEST_PRICE_COLOR = '#059669';
+const INR_AXIS_STEPS = [
+  10, 20, 25, 50, 100, 200, 250, 500, 1_000, 2_000, 2_500, 5_000, 10_000, 20_000, 50_000,
+  100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000,
+];
 let clockSnapshot = Date.now();
 let clockInterval: ReturnType<typeof setInterval> | null = null;
 const clockSubscribers = new Set<() => void>();
@@ -132,6 +136,25 @@ function formatCompactInr(value: number) {
   return `₹${rounded}`;
 }
 
+function getRoundedPriceAxis(minimum: number, maximum: number) {
+  const span = Math.max(0, maximum - minimum);
+  const targetStep = span > 0 ? span / 5 : Math.max(minimum * 0.08, 50);
+  const step = INR_AXIS_STEPS.reduce((closest, candidate) =>
+    Math.abs(Math.log(candidate / targetStep)) < Math.abs(Math.log(closest / targetStep))
+      ? candidate
+      : closest,
+  INR_AXIS_STEPS[0]);
+  const lower = Math.floor(minimum / step) * step;
+  let upper = Math.ceil(maximum / step) * step;
+  if (upper <= lower) upper = lower + step;
+
+  const ticks: number[] = [];
+  for (let tick = lower; tick <= upper + step / 2 && ticks.length < 12; tick += step) {
+    ticks.push(tick);
+  }
+  return { domain: [lower, upper] as [number, number], ticks };
+}
+
 function formatAxisDate(timestamp: number) {
   return new Intl.DateTimeFormat('en-US', { month: 'short', day: '2-digit' }).format(timestamp);
 }
@@ -142,7 +165,12 @@ function formatTooltipDate(timestamp: number, todayDayKey: string) {
     day: 'numeric',
     year: 'numeric',
   }).format(timestamp);
-  return indiaDayKey(timestamp) === todayDayKey ? `${dateLabel} (Today)` : dateLabel;
+  const timeLabel = new Intl.DateTimeFormat('en-IN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  }).format(timestamp);
+  return `${dateLabel}${indiaDayKey(timestamp) === todayDayKey ? ' (Today)' : ''} · ${timeLabel}`;
 }
 
 function CustomPriceTooltip({
@@ -150,6 +178,7 @@ function CustomPriceTooltip({
   payload,
   label,
   averagePrice,
+  averageLabel,
   todayDayKey,
   storeLabels,
 }: CustomTooltipProps) {
@@ -194,8 +223,8 @@ function CustomPriceTooltip({
                   }`}
                 >
                   {isBelow
-                    ? `▼ ${pctDiff}% below 90-day avg`
-                    : `▲ ${pctDiff}% above 90-day avg`}
+                    ? `▼ ${pctDiff}% below ${averageLabel.toLowerCase()}`
+                    : `▲ ${pctDiff}% above ${averageLabel.toLowerCase()}`}
                 </div>
               )}
             </div>
@@ -227,7 +256,6 @@ export default function PriceChart({
   listings = [],
   currentBestPrice = 0,
   currentBestStore = '',
-  avgPrice90D = 0,
   lowestPrice = 0,
   userTargetPrice,
   onSetPriceAlert,
@@ -314,12 +342,9 @@ export default function PriceChart({
       }
     }
     const dailyPrices = Array.from(dailyBest.values()).map(({ price }) => price);
-    const windowAverage =
-      avgPrice90D > 0 && !isLowHistory
-        ? Math.round(avgPrice90D)
-        : dailyPrices.length >= 2
-          ? Math.round(dailyPrices.reduce((sum, p) => sum + p, 0) / dailyPrices.length)
-          : null;
+    const windowAverage = dailyPrices.length >= 2
+      ? Math.round(dailyPrices.reduce((sum, price) => sum + price, 0) / dailyPrices.length)
+      : null;
 
     const allTimeLow =
       lowestPrice > 0 && !isLowHistory
@@ -420,7 +445,7 @@ export default function PriceChart({
       allTimeLow,
       displayCurrentPrice,
     };
-  }, [avgPrice90D, currentBestPrice, currentBestStore, listings, lowestPrice, now, priceHistory, range]);
+  }, [currentBestPrice, currentBestStore, listings, lowestPrice, now, priceHistory, range]);
 
   const storeSeries = computed.verifiedStoreKeys.map((key, index) => ({
     key,
@@ -449,9 +474,12 @@ export default function PriceChart({
   const maxPrice = allValues.length ? Math.max(...allValues) : 0;
   const spread = maxPrice - minPrice;
   const pad = Math.max(Math.round(minPrice * 0.08), Math.round(spread * 0.18), 25);
-  const yDomain: [number, number] = allValues.length
-    ? [Math.max(0, Math.floor(minPrice - pad)), Math.ceil(maxPrice + pad)]
-    : [0, 100];
+  const roundedAxis = allValues.length
+    ? getRoundedPriceAxis(Math.max(0, minPrice - pad), maxPrice + pad)
+    : { domain: [0, 100] as [number, number], ticks: [0, 50, 100] };
+  const yDomain = roundedAxis.domain;
+  const yTicks = roundedAxis.ticks;
+  const windowAverageLabel = range === 'ALL' ? 'All-Time Average' : `${range} Average`;
 
   const selectedSeriesHasData =
     view === 'best'
@@ -590,6 +618,8 @@ export default function PriceChart({
                 <YAxis
                   type="number"
                   domain={yDomain}
+                ticks={yTicks}
+                allowDecimals={false}
                   axisLine={false}
                   tickLine={false}
                   tick={{ fontSize: 11, fill: '#64748B' }}
@@ -600,6 +630,7 @@ export default function PriceChart({
                   content={
                     <CustomPriceTooltip
                       averagePrice={computed.windowAverage}
+                      averageLabel={windowAverageLabel}
                       todayDayKey={computed.todayDayKey}
                       storeLabels={computed.storeLabels}
                     />
@@ -612,7 +643,7 @@ export default function PriceChart({
                     stroke="#64748B"
                     strokeDasharray="4 4"
                     label={{
-                      value: `90-Day Average: ${formatInr(computed.windowAverage)}`,
+                      value: `${windowAverageLabel}: ${formatInr(computed.windowAverage)}`,
                       position: 'insideTopLeft',
                       fill: '#475569',
                       fontSize: 11,
@@ -678,6 +709,8 @@ export default function PriceChart({
                 <YAxis
                   type="number"
                   domain={yDomain}
+                  ticks={yTicks}
+                  allowDecimals={false}
                   axisLine={false}
                   tickLine={false}
                   tick={{ fontSize: 11, fill: '#64748B' }}
@@ -688,6 +721,7 @@ export default function PriceChart({
                   content={
                     <CustomPriceTooltip
                       averagePrice={computed.windowAverage}
+                      averageLabel={windowAverageLabel}
                       todayDayKey={computed.todayDayKey}
                       storeLabels={computed.storeLabels}
                     />
@@ -744,7 +778,7 @@ export default function PriceChart({
           {computed.windowAverage !== null && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 border-t-2 border-dashed border-slate-500" />
-              <span>90-Day Avg ({formatInr(computed.windowAverage)})</span>
+              <span>{windowAverageLabel} ({formatInr(computed.windowAverage)})</span>
             </span>
           )}
           {computed.allTimeLow !== null && (

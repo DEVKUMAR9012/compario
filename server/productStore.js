@@ -211,6 +211,12 @@ export function serializeAlert(doc) {
       doc.lastNotifiedPrice !== undefined && doc.lastNotifiedPrice !== null
         ? Number(doc.lastNotifiedPrice)
         : null,
+    channels: {
+      email: doc.channels?.email !== false,
+      whatsapp: doc.channels?.whatsapp !== false,
+      telegram: doc.channels?.telegram !== false,
+    },
+    lastDelivery: doc.lastDelivery || {},
     createdAt: doc.createdAt || null,
     updatedAt: doc.updatedAt || null,
   };
@@ -542,7 +548,11 @@ function mergeProductState(existing, productData, incomingListings, now) {
 
 function matchesFilters(product, { query, category, brand, store, minPrice, maxPrice, onlyDrops }) {
   if (category && category.toLowerCase() !== 'all') {
-    if (product.category.toLowerCase() !== category.toLowerCase()) return false;
+    const reqSlug = slugify(category);
+    const prodSlug = slugify(product.category || '');
+    if (prodSlug !== reqSlug && product.category.toLowerCase() !== category.toLowerCase()) {
+      return false;
+    }
   }
 
   const brands = toArray(brand).map((b) => b.toLowerCase());
@@ -780,17 +790,18 @@ export async function getTopMultiStoreSavings(limit = 4) {
     }
 
     const offers = Array.from(cheapestByStore.values()).sort((a, b) => a.price - b.price);
-    if (offers.length < 2 || offers[1].price <= offers[0].price) continue;
-    const amount = offers[1].price - offers[0].price;
+    if (offers.length < 2 || offers[offers.length - 1].price <= offers[0].price) continue;
+    const comparedOffer = offers[offers.length - 1];
+    const amount = comparedOffer.price - offers[0].price;
     savings.push({
       ...product,
       currentBestPrice: offers[0].price,
       currentBestStore: offers[0].store,
       multiStoreSavings: {
         amount,
-        comparedPrice: offers[1].price,
-        comparedStore: offers[1].store,
-        percentage: Math.round((amount / offers[1].price) * 100),
+        comparedPrice: comparedOffer.price,
+        comparedStore: comparedOffer.store,
+        percentage: Math.round((amount / comparedOffer.price) * 100),
       },
     });
   }
@@ -922,7 +933,7 @@ export async function upsertProductFromListing(productData) {
       const updated = await TrackedProduct.findByIdAndUpdate(
         existing._id,
         { $set: merged },
-        { new: true }
+        { returnDocument: 'after' }
       ).lean();
       return serializeProduct(updated);
     }
@@ -1032,7 +1043,7 @@ export async function updateProductEnrichment(
           specsUpdatedAt: nextUpdatedAt,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     ).lean();
     return serializeProduct(updated);
   }
@@ -1054,11 +1065,23 @@ export async function updateProductEnrichment(
 
 // ─── PRICE ALERTS ────────────────────────────────────────────────────────────
 
-export async function createOrUpdateAlert({ userId, userEmail, productId, targetPrice }) {
+function normalizeAlertChannels(input) {
+  if (!input || typeof input !== 'object') {
+    return { email: true, whatsapp: true, telegram: true };
+  }
+  return {
+    email: input.email !== false,
+    whatsapp: input.whatsapp !== false,
+    telegram: input.telegram !== false,
+  };
+}
+
+export async function createOrUpdateAlert({ userId, userEmail, productId, targetPrice, channels }) {
   const uid = String(userId || '').trim();
   const pid = String(productId || '').trim();
   const email = String(userEmail || '').trim().toLowerCase();
   const price = Number(targetPrice);
+  const resolvedChannels = normalizeAlertChannels(channels);
 
   if (!uid || !pid || !email || !Number.isFinite(price) || price < 0) {
     throw createError('Valid userId, userEmail, productId, and targetPrice are required.', 400);
@@ -1074,9 +1097,10 @@ export async function createOrUpdateAlert({ userId, userEmail, productId, target
           isActive: true,
           triggeredAt: null,
           lastNotifiedPrice: null,
+          channels: resolvedChannels,
         },
       },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).lean();
     return serializeAlert(doc);
   }
@@ -1092,6 +1116,7 @@ export async function createOrUpdateAlert({ userId, userEmail, productId, target
         isActive: true,
         triggeredAt: null,
         lastNotifiedPrice: null,
+        channels: resolvedChannels,
         updatedAt: now,
       };
       return serializeAlert(data.alerts[idx]);
@@ -1106,11 +1131,41 @@ export async function createOrUpdateAlert({ userId, userEmail, productId, target
       isActive: true,
       triggeredAt: null,
       lastNotifiedPrice: null,
+      channels: resolvedChannels,
+      lastDelivery: {},
       createdAt: now,
       updatedAt: now,
     };
     data.alerts.push(alert);
     return serializeAlert(alert);
+  });
+}
+
+export async function updateAlertChannels(alertId, userId, channels) {
+  const aid = String(alertId || '').trim();
+  const uid = String(userId || '').trim();
+  if (!aid || !uid) return null;
+  const nextChannels = normalizeAlertChannels(channels);
+
+  if (assertStoreAvailable() === 'mongo') {
+    if (!mongoose.Types.ObjectId.isValid(aid)) return null;
+    const updated = await PriceAlert.findOneAndUpdate(
+      { _id: aid, userId: uid },
+      { $set: { channels: nextChannels } },
+      { returnDocument: 'after' }
+    ).lean();
+    return serializeAlert(updated);
+  }
+
+  return withLocalStoreLock((data) => {
+    const idx = data.alerts.findIndex((a) => a.id === aid && a.userId === uid);
+    if (idx === -1) return null;
+    data.alerts[idx] = {
+      ...data.alerts[idx],
+      channels: nextChannels,
+      updatedAt: new Date().toISOString(),
+    };
+    return serializeAlert(data.alerts[idx]);
   });
 }
 
@@ -1162,7 +1217,7 @@ export async function getActiveAlertsForProduct(productId) {
   return data.alerts.filter((a) => a.productId === pid && a.isActive).map(serializeAlert);
 }
 
-export async function markAlertTriggered(alertId, price) {
+export async function markAlertTriggered(alertId, price, lastDelivery = undefined) {
   const aid = String(alertId || '').trim();
   const notifiedPrice = Number(price);
   if (!aid || !Number.isFinite(notifiedPrice)) return null;
@@ -1176,9 +1231,10 @@ export async function markAlertTriggered(alertId, price) {
           isActive: false,
           triggeredAt: new Date(),
           lastNotifiedPrice: notifiedPrice,
+          ...(lastDelivery && typeof lastDelivery === 'object' ? { lastDelivery } : {}),
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     ).lean();
     return serializeAlert(updated);
   }
@@ -1192,6 +1248,7 @@ export async function markAlertTriggered(alertId, price) {
       isActive: false,
       triggeredAt: now,
       lastNotifiedPrice: notifiedPrice,
+      ...(lastDelivery && typeof lastDelivery === 'object' ? { lastDelivery } : {}),
       updatedAt: now,
     };
     return serializeAlert(data.alerts[idx]);

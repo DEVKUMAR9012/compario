@@ -4,7 +4,7 @@ import { Store } from 'lucide-react';
 interface LogoBadgeProps {
   src?: string | null;
   alt: string;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'uniform';
   showFallbackIcon?: boolean;
 }
 
@@ -29,10 +29,25 @@ export default function LogoBadge({
     return (
       <span
         className={`inline-flex items-center justify-center rounded-md bg-emerald-50 text-emerald-700 shrink-0 ${
-          size === 'md' ? 'h-7 w-7' : 'h-4 w-4'
+          size === 'uniform' ? 'h-8 w-8 rounded-lg border border-slate-200 bg-white' :
+            size === 'md' ? 'h-7 w-7' : 'h-4 w-4'
         }`}
       >
-        <Store className={size === 'md' ? 'w-4 h-4' : 'w-3 h-3'} />
+        <Store className={size === 'uniform' ? 'h-4 w-4' : size === 'md' ? 'w-4 h-4' : 'w-3 h-3'} />
+      </span>
+    );
+  }
+
+  if (size === 'uniform') {
+    return (
+      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-white p-1">
+        <img
+          src={cleanSrc}
+          alt={alt}
+          loading="lazy"
+          onError={() => setFailedSrc(cleanSrc)}
+          className="h-full w-full rounded-lg object-contain"
+        />
       </span>
     );
   }

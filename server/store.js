@@ -68,6 +68,13 @@ export function serializeUser(user) {
     isVerified: Boolean(user.isVerified),
     telegramChatId: user.telegramChatId || '',
     telegramUsername: user.telegramUsername || '',
+    whatsappPhone: user.whatsappPhone || '',
+    whatsappHasApiKey: Boolean(user.whatsappApiKey),
+    alertChannels: {
+      email: user.alertChannels?.email !== false,
+      whatsapp: user.alertChannels?.whatsapp !== false,
+      telegram: user.alertChannels?.telegram !== false,
+    },
     wishlist: Array.isArray(user.wishlist) ? user.wishlist : [],
     priceAlerts: Array.isArray(user.priceAlerts) ? user.priceAlerts : [],
   };
@@ -147,6 +154,9 @@ export async function createUser({
       isVerified,
       telegramChatId: '',
       telegramUsername: '',
+      whatsappPhone: '',
+      whatsappApiKey: '',
+      alertChannels: { email: true, whatsapp: true, telegram: true },
       wishlist: [],
       priceAlerts: [],
       createdAt: now,
@@ -161,7 +171,7 @@ export async function updateUser(id, updates) {
   if (!id) return null;
 
   if (assertStoreAvailable() === 'mongo') {
-    return User.findByIdAndUpdate(id, { $set: updates }, { new: true }).lean();
+    return User.findByIdAndUpdate(id, { $set: updates }, { returnDocument: 'after' }).lean();
   }
 
   return withLocalStoreLock((data) => {
@@ -183,7 +193,7 @@ export async function upsertOTP(email, { otp, expiresAt, attempts = 0 }) {
     return OTP.findOneAndUpdate(
       { email: normalized },
       { otp, expiresAt, attempts },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     ).lean();
   }
 
@@ -217,7 +227,7 @@ export async function incrementOTPAttempts(email) {
   const normalized = normalizeEmail(email);
 
   if (assertStoreAvailable() === 'mongo') {
-    return OTP.findOneAndUpdate({ email: normalized }, { $inc: { attempts: 1 } }, { new: true }).lean();
+    return OTP.findOneAndUpdate({ email: normalized }, { $inc: { attempts: 1 } }, { returnDocument: 'after' }).lean();
   }
 
   return withLocalStoreLock((data) => {

@@ -3,6 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { AuthProvider } from "./contexts/AuthContext"
 import Navbar from "./components/Navbar"
 import AuthModal from "./components/AuthModal"
+import CommandPalette from "./components/CommandPalette"
+import Alerts from "./pages/Alerts"
+import CompareProducts from "./pages/CompareProducts"
 import Home from "./pages/Home"
 import ProductDetails from "./pages/ProductDetails"
 import SearchResults from "./pages/SearchResults"
@@ -19,6 +22,7 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
+          <CommandPalette />
           <Routes>
             {/* Full-screen standalone route — no Navbar / padding */}
             <Route path="/login" element={<Login />} />
@@ -35,7 +39,9 @@ function App() {
                       <Route path="/" element={<Home />} />
                       <Route path="/categories" element={<Categories />} />
                       <Route path="/search" element={<SearchResults />} />
+                      <Route path="/compare" element={<CompareProducts />} />
                       <Route path="/product/:id" element={<ProductDetails />} />
+                      <Route path="/alerts" element={<Alerts />} />
                       <Route path="/dashboard" element={<Dashboard />} />
                       <Route path="/wishlist" element={<Wishlist />} />
                       <Route path="/drops" element={<PriceDrops />} />

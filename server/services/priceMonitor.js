@@ -3,6 +3,7 @@ import * as defaultAuthStore from '../store.js';
 import { sendPriceDropAlertEmail } from './mailer.js';
 import { isTelegramConfigured, sendPriceDropTelegram } from './telegram.js';
 import { buildAffiliateUrl, scrapeProductFromUrl } from './urlScraper.js';
+import { sendPriceDropWhatsApp } from './whatsapp.js';
 
 let monitorTimer = null;
 let isCycleRunning = false;
@@ -39,6 +40,7 @@ export async function checkAlertsForProduct(
   {
     sendEmailImpl = sendPriceDropAlertEmail,
     sendTelegramImpl = sendPriceDropTelegram,
+    sendWhatsAppImpl = sendPriceDropWhatsApp,
     store = defaultProductStore,
     authStore = defaultAuthStore,
   } = {}
@@ -68,22 +70,68 @@ export async function checkAlertsForProduct(
       alert.lastNotifiedPrice !== currentPrice
     ) {
       try {
-        await sendEmailImpl({
-          to: alert.userEmail,
-          productTitle: product.title,
-          productUrl,
-          comparionUrl,
-          targetPrice: alert.targetPrice,
-          currentPrice,
-          store: storeName,
-          image: product.image || '',
-        });
+        const alertUser = authStore?.findUserById
+          ? await authStore.findUserById(alert.userId).catch(() => null)
+          : null;
+        const channels = alert.channels || { email: true, whatsapp: true, telegram: true };
+        const userPrefs = alertUser?.alertChannels || { email: true, whatsapp: true, telegram: true };
 
-        if (isTelegramConfigured() && authStore?.findUserById) {
-          const alertUser = await authStore.findUserById(alert.userId).catch(() => null);
-          if (alertUser?.telegramChatId) {
-            await sendTelegramImpl({
-              chatId: alertUser.telegramChatId,
+        const wantEmail = channels.email !== false && userPrefs.email !== false;
+        const wantTelegram = channels.telegram !== false && userPrefs.telegram !== false;
+        const wantWhatsApp = channels.whatsapp !== false && userPrefs.whatsapp !== false;
+
+        const delivery = { email: 'off', whatsapp: 'off', telegram: 'off' };
+        let anyAttempted = false;
+
+        if (wantEmail && alert.userEmail) {
+          anyAttempted = true;
+          try {
+            const res = await sendEmailImpl({
+              to: alert.userEmail,
+              productTitle: product.title,
+              productUrl,
+              comparionUrl,
+              targetPrice: alert.targetPrice,
+              currentPrice,
+              store: storeName,
+              image: product.image || '',
+            });
+            delivery.email = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'sent';
+          } catch (mailErr) {
+            delivery.email = 'failed';
+            console.error(`[priceMonitor] Email notify failed for ${alert.userEmail}:`, mailErr);
+          }
+        }
+
+        if (wantTelegram && alertUser?.telegramChatId) {
+          const canSendTg = isTelegramConfigured() || sendTelegramImpl !== sendPriceDropTelegram;
+          if (canSendTg) {
+            anyAttempted = true;
+            try {
+              const res = await sendTelegramImpl({
+                chatId: alertUser.telegramChatId,
+                productTitle: product.title,
+                productUrl,
+                comparionUrl,
+                targetPrice: alert.targetPrice,
+                currentPrice,
+                avgPrice90D: Number(product.avgPrice90D || 0),
+                store: storeName,
+              });
+              delivery.telegram = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'sent';
+            } catch (tgErr) {
+              delivery.telegram = 'failed';
+              console.error(`[priceMonitor] Telegram notify failed for ${alert.userId}:`, tgErr);
+            }
+          }
+        }
+
+        if (wantWhatsApp && alertUser?.whatsappPhone) {
+          anyAttempted = true;
+          try {
+            const res = await sendWhatsAppImpl({
+              phone: alertUser.whatsappPhone,
+              apiKey: alertUser.whatsappApiKey || '',
               productTitle: product.title,
               productUrl,
               comparionUrl,
@@ -91,15 +139,19 @@ export async function checkAlertsForProduct(
               currentPrice,
               avgPrice90D: Number(product.avgPrice90D || 0),
               store: storeName,
-            }).catch((tgErr) => {
-              console.error(`[priceMonitor] Telegram notify failed for ${alert.userId}:`, tgErr);
             });
+            delivery.whatsapp = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'sent';
+          } catch (waErr) {
+            delivery.whatsapp = 'failed';
+            console.error(`[priceMonitor] WhatsApp notify failed for ${alert.userId}:`, waErr);
           }
         }
 
-        const updatedAlert = await store.markAlertTriggered(alert.id, currentPrice);
-        if (updatedAlert) {
-          triggeredAlerts.push(updatedAlert);
+        if (anyAttempted || Object.values(delivery).every((v) => v === 'off')) {
+          const updatedAlert = await store.markAlertTriggered(alert.id, currentPrice, delivery);
+          if (updatedAlert) {
+            triggeredAlerts.push(updatedAlert);
+          }
         }
       } catch (err) {
         console.error(`[priceMonitor] Failed to notify ${alert.userEmail} for ${product.id}:`, err);

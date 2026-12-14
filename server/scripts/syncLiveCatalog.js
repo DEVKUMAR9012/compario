@@ -18,6 +18,12 @@ const CATEGORY_DISCOVERY_QUERIES = [
   { id: 'gaming', label: 'Gaming', query: 'Sony PlayStation 5 PS5 Nintendo Switch Xbox graphics card' },
   { id: 'cameras', label: 'Cameras', query: 'Sony Alpha Canon EOS Fujifilm mirrorless camera' },
   { id: 'accessories', label: 'Accessories', query: 'Anker power bank Samsung T7 SSD SanDisk fast charger' },
+  { id: 'fashion', label: 'Fashion', query: 'Nike Adidas Puma sneakers running shoes Levi jeans' },
+  { id: 'home-kitchen', label: 'Home & Kitchen', query: 'Philips air fryer LG washing machine Dyson vacuum Prestige induction' },
+  { id: 'beauty', label: 'Beauty', query: 'Minimalist niacinamide sunscreen Philips trimmer Dyson Airwrap perfume' },
+  { id: 'sports', label: 'Sports', query: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey' },
+  { id: 'books', label: 'Books', query: 'Atomic Habits Psychology of Money bestseller paperback books India' },
+  { id: 'grocery', label: 'Grocery', query: 'Nescafe coffee almonds Tata Tea peanut butter' },
 ];
 
 async function enrichExistingProducts(products) {

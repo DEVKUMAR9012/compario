@@ -1,4 +1,20 @@
-import { Smartphone, Laptop, Headphones, Watch, Monitor, Gamepad2, Camera, Cable, type LucideIcon } from 'lucide-react';
+import {
+  Smartphone,
+  Laptop,
+  Headphones,
+  Watch,
+  Monitor,
+  Gamepad2,
+  Camera,
+  Cable,
+  Shirt,
+  Home,
+  Sparkles,
+  Dumbbell,
+  BookOpen,
+  ShoppingBasket,
+  type LucideIcon,
+} from 'lucide-react';
 
 export interface Category {
   id: string;
@@ -22,6 +38,48 @@ export const CATEGORIES: Category[] = [
     icon: Laptop,
     description: 'Find best prices for ultrabooks, gaming rigs, MacBooks & creator workstations',
     bannerGradient: 'from-emerald-700 to-slate-900',
+  },
+  {
+    id: 'fashion',
+    name: 'Fashion',
+    icon: Shirt,
+    description: 'Compare sneakers, running shoes, jackets, jeans & apparel across Myntra, Ajio, Amazon & Flipkart',
+    bannerGradient: 'from-emerald-600 to-teal-700',
+  },
+  {
+    id: 'home-kitchen',
+    name: 'Home & Kitchen',
+    icon: Home,
+    description: 'Air fryers, washing machines, ACs, vacuum cleaners, cookware & furniture across Indian retailers',
+    bannerGradient: 'from-amber-600 to-orange-700',
+  },
+  {
+    id: 'beauty',
+    name: 'Beauty',
+    icon: Sparkles,
+    description: 'Skincare serums, sunscreens, hair care, trimmers & fragrances across Nykaa, Tira, Amazon & Flipkart',
+    bannerGradient: 'from-rose-500 to-pink-700',
+  },
+  {
+    id: 'sports',
+    name: 'Sports',
+    icon: Dumbbell,
+    description: 'Badminton rackets, dumbbells, cycles, yoga mats & whey protein across Decathlon, HealthKart & more',
+    bannerGradient: 'from-emerald-700 to-slate-800',
+  },
+  {
+    id: 'books',
+    name: 'Books',
+    icon: BookOpen,
+    description: 'Bestsellers, UPSC/JEE exam guides, self-help books & stationery at the lowest prices',
+    bannerGradient: 'from-sky-600 to-indigo-700',
+  },
+  {
+    id: 'grocery',
+    name: 'Grocery',
+    icon: ShoppingBasket,
+    description: 'Compare coffee, tea, dry fruits, cooking oils & household staples across BigBasket, JioMart & Amazon',
+    bannerGradient: 'from-lime-600 to-emerald-700',
   },
   {
     id: 'headphones',
@@ -67,4 +125,4 @@ export const CATEGORIES: Category[] = [
   },
 ];
 
-export const CATEGORY_MAP = new Map(CATEGORIES.map(c => [c.id, c]));
+export const CATEGORY_MAP = new Map(CATEGORIES.map((c) => [c.id, c]));

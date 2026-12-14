@@ -121,7 +121,7 @@ export default function Home() {
                 setSearchTerm(event.target.value);
                 if (trackError) setTrackError('');
               }}
-              placeholder="Search products or paste any Amazon, Flipkart, Myntra, Croma URL..."
+              placeholder="Search products or paste any Amazon, Flipkart, Myntra, Nykaa URL..."
               className="min-w-0 flex-1 bg-transparent px-4 py-2.5 text-sm text-slate-900 outline-none placeholder:text-slate-500 sm:px-5"
             />
             <button
@@ -193,9 +193,9 @@ export default function Home() {
           </div>
         </section>
 
-        <section id="categories" className="mx-auto max-w-4xl">
+        <section id="categories" className="mx-auto max-w-5xl">
           <h2 className="mb-4 text-center text-2xl font-bold text-slate-950">Explore Categories</h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {CATEGORIES.map((category) => {
               const count = categoryCounts[category.id] || 0;
               const isActive = count > 0;

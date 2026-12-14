@@ -98,7 +98,9 @@ export function parseSpecsFromSearchPayload(payload, product = {}) {
     if (!specs.Storage) {
       const storage = combined.match(/\b(64|128|256|512)\s*GB\s*(?:storage|internal|ROM|SSD)?\b|\b(1|2)\s*TB\s*(?:storage|SSD)?\b/i);
       if (storage) {
-        specs.Storage = cleanText(storage[0]).replace(/\s+(?:storage|internal|ROM)$/i, '').toUpperCase();
+        specs.Storage = cleanText(storage[0])
+          .replace(/\s+(?:storage|internal|ROM|SSD)$/i, '')
+          .replace(/^(\d+)\s*(GB|TB)$/i, (_, n, u) => `${n} ${u.toUpperCase()}`);
       }
     }
 

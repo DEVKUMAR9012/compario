@@ -29,7 +29,7 @@ export default function Categories() {
             Browse All Product Categories
           </h1>
           <p className="text-text-secondary text-base sm:text-lg mb-6">
-            Compare live prices across major electronics & tech categories. Open any category to discover products across Amazon, Flipkart, Croma, and Reliance Digital or paste any shopping URL.
+            Compare live prices across electronics, fashion, home &amp; kitchen, beauty, sports, books &amp; daily essentials. Open any category to discover offers across Amazon, Flipkart, Myntra, Ajio, Nykaa, Croma, Decathlon, BigBasket &amp; more.
           </p>
           <div className="flex flex-wrap gap-4 text-xs font-medium text-text-primary">
             <div className="flex items-center gap-1.5 bg-background border border-border px-3 py-1.5 rounded-lg">

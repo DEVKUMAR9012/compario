@@ -35,6 +35,16 @@ const priceAlertSchema = new mongoose.Schema(
       type: Number,
       default: null,
     },
+    channels: {
+      email: { type: Boolean, default: true },
+      whatsapp: { type: Boolean, default: true },
+      telegram: { type: Boolean, default: true },
+    },
+    lastDelivery: {
+      email: { type: String, default: '' },
+      whatsapp: { type: String, default: '' },
+      telegram: { type: String, default: '' },
+    },
   },
   { timestamps: true }
 );

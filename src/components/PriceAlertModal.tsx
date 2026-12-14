@@ -1,10 +1,18 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { X, CheckCircle2, Loader2, LogIn } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  X,
+  CheckCircle2,
+  Loader2,
+  LogIn,
+  Mail,
+  MessageCircle,
+  Send,
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../contexts/AuthContext';
-import { createOrUpdateAlert, extractApiError } from '../lib/api';
+import { createOrUpdateAlert, extractApiError, fetchAlertChannels } from '../lib/api';
 
 interface PriceAlertModalProps {
   isOpen: boolean;
@@ -32,6 +40,16 @@ export default function PriceAlertModal({
   const [alreadyBelowTarget, setAlreadyBelowTarget] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
+  const [notifyEmail, setNotifyEmail] = useState(true);
+  const [notifyWhatsApp, setNotifyWhatsApp] = useState(true);
+  const [notifyTelegram, setNotifyTelegram] = useState(true);
+
+  const { data: channels } = useQuery({
+    queryKey: ['alert-channels'],
+    queryFn: fetchAlertChannels,
+    enabled: Boolean(user && isOpen),
+    staleTime: 30_000,
+  });
 
   useEffect(() => {
     if (isOpen) {
@@ -43,7 +61,12 @@ export default function PriceAlertModal({
   }, [isOpen, currentPrice]);
 
   const mutation = useMutation({
-    mutationFn: () => createOrUpdateAlert(productId, Number(targetPrice)),
+    mutationFn: () =>
+      createOrUpdateAlert(productId, Number(targetPrice), {
+        email: notifyEmail,
+        whatsapp: notifyWhatsApp,
+        telegram: notifyTelegram,
+      }),
     onSuccess: (res) => {
       setAlreadyBelowTarget(res.alreadyBelowTarget);
       setSuccess(true);
@@ -193,10 +216,89 @@ export default function PriceAlertModal({
                     </div>
                   </div>
 
-                  <p className="text-xs text-text-secondary">
-                    Email alerts will be sent to{' '}
-                    <strong className="text-text-primary">{user.email}</strong>.
-                  </p>
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <label className="block text-xs font-semibold text-text-secondary uppercase tracking-wider">
+                        Notify Me Via
+                      </label>
+                      <Link
+                        to="/alerts"
+                        onClick={onClose}
+                        className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                      >
+                        Manage Channels →
+                      </Link>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <label
+                        className={`flex flex-col gap-1 rounded-xl border p-2.5 text-xs cursor-pointer transition-colors ${
+                          notifyEmail
+                            ? 'border-emerald-300 bg-emerald-50/70'
+                            : 'border-border bg-background/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <Mail className="w-3.5 h-3.5 text-emerald-700" />
+                          <input
+                            type="checkbox"
+                            checked={notifyEmail}
+                            onChange={(e) => setNotifyEmail(e.target.checked)}
+                            className="accent-emerald-700 cursor-pointer"
+                          />
+                        </div>
+                        <span className="font-semibold text-text-primary">Email</span>
+                        <span className="text-[10px] text-text-secondary truncate">{user.email}</span>
+                      </label>
+
+                      <label
+                        className={`flex flex-col gap-1 rounded-xl border p-2.5 text-xs cursor-pointer transition-colors ${
+                          notifyWhatsApp
+                            ? 'border-emerald-300 bg-emerald-50/70'
+                            : 'border-border bg-background/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
+                          <input
+                            type="checkbox"
+                            checked={notifyWhatsApp}
+                            onChange={(e) => setNotifyWhatsApp(e.target.checked)}
+                            className="accent-emerald-700 cursor-pointer"
+                          />
+                        </div>
+                        <span className="font-semibold text-text-primary">WhatsApp</span>
+                        <span className="text-[10px] text-text-secondary truncate">
+                          {channels?.whatsapp.phone
+                            ? `+${channels.whatsapp.phone}`
+                            : 'Setup in Alerts'}
+                        </span>
+                      </label>
+
+                      <label
+                        className={`flex flex-col gap-1 rounded-xl border p-2.5 text-xs cursor-pointer transition-colors ${
+                          notifyTelegram
+                            ? 'border-emerald-300 bg-emerald-50/70'
+                            : 'border-border bg-background/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <Send className="w-3.5 h-3.5 text-sky-600" />
+                          <input
+                            type="checkbox"
+                            checked={notifyTelegram}
+                            onChange={(e) => setNotifyTelegram(e.target.checked)}
+                            className="accent-emerald-700 cursor-pointer"
+                          />
+                        </div>
+                        <span className="font-semibold text-text-primary">Telegram</span>
+                        <span className="text-[10px] text-text-secondary truncate">
+                          {channels?.telegram.chatId
+                            ? `Chat ${channels.telegram.chatId}`
+                            : 'Setup in Alerts'}
+                        </span>
+                      </label>
+                    </div>
+                  </div>
 
                   <button
                     type="submit"

@@ -375,10 +375,12 @@ export function createProductsRouter({
       const query = String(req.body?.query || '').trim();
       const category = String(req.body?.category || '').trim();
       const limit = Number(req.body?.limit) || 12;
+      const page = Math.max(1, Math.floor(Number(req.body?.page) || 1));
 
       const { items = [], searchedStores = [], warnings = [] } = await discoverer(query, {
         category,
         limit,
+        page,
       });
 
       const savedById = new Map();
@@ -398,6 +400,7 @@ export function createProductsRouter({
       return res.json({
         products,
         discoveredCount: products.length,
+        page,
         searchedStores,
         warnings,
       });
@@ -416,9 +419,10 @@ export function createProductsRouter({
           code: 'INVALID_QUERY',
         });
       }
-      const limit = Number(req.query.limit) || 15;
+      const limit = Number(req.query.limit) || 20;
       const category = String(req.query.category || '').trim();
-      const result = await liveSearcher(query, { limit, category });
+      const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const result = await liveSearcher(query, { limit, category, page });
       return res.json(result);
     } catch (err) {
       return sendError(res, err, 'Failed to search live Indian stores.');
@@ -464,6 +468,79 @@ export function createProductsRouter({
       });
     } catch (err) {
       return sendError(res, err, 'Failed to load product details.');
+    }
+  });
+
+  // ─── GET /api/products/:idOrSlug/similar ───────────────────────────────────
+  router.get('/:idOrSlug/similar', async (req, res) => {
+    try {
+      const existing = await store.findProductByIdOrSlug(req.params.idOrSlug);
+      if (!existing) {
+        return res.status(404).json({ error: 'Product not found.' });
+      }
+
+      const limit = Math.max(1, Math.min(24, Number(req.query.limit) || 8));
+      const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
+      const discoverPage = Math.max(1, Math.floor(Number(req.query.discoverPage) || 0));
+
+      if (discoverPage > 0) {
+        const searchHint =
+          existing.brand && existing.category && existing.category !== 'General'
+            ? `${existing.brand} ${existing.category}`
+            : existing.category && existing.category !== 'General'
+              ? existing.category
+              : existing.title;
+        try {
+          const { items = [] } = await discoverer(searchHint, {
+            category: existing.category,
+            limit: 12,
+            page: discoverPage,
+          });
+          for (const item of items) {
+            try {
+              await store.upsertProductFromListing({ ...item, incrementTrackCount: false });
+            } catch {
+              // Skip invalid discovered candidate
+            }
+          }
+        } catch {
+          // Serve existing catalog candidates gracefully even if discovery fails
+        }
+      }
+
+      const all = await store.getAllTrackedProducts();
+      const targetCat = String(existing.category || '').toLowerCase();
+      const targetBrand = String(existing.brand || '').toLowerCase();
+      const targetPrice = Number(existing.currentBestPrice || 0);
+
+      const candidates = all
+        .filter((p) => p.id !== existing.id)
+        .filter((p) => !targetCat || targetCat === 'general' || String(p.category || '').toLowerCase() === targetCat)
+        .sort((a, b) => {
+          const aBrand = targetBrand && String(a.brand || '').toLowerCase() === targetBrand ? 1 : 0;
+          const bBrand = targetBrand && String(b.brand || '').toLowerCase() === targetBrand ? 1 : 0;
+          if (bBrand !== aBrand) return bBrand - aBrand;
+          if (targetPrice > 0) {
+            const diffA = Math.abs(Number(a.currentBestPrice || 0) - targetPrice);
+            const diffB = Math.abs(Number(b.currentBestPrice || 0) - targetPrice);
+            return diffA - diffB;
+          }
+          return (b.trackCount || 0) - (a.trackCount || 0);
+        });
+
+      const total = candidates.length;
+      const start = (page - 1) * limit;
+      const slice = candidates.slice(start, start + limit).map(withAffiliateUrls);
+
+      return res.json({
+        products: slice,
+        total,
+        page,
+        limit,
+        hasMoreLocal: start + slice.length < total,
+      });
+    } catch (err) {
+      return sendError(res, err, 'Failed to load similar products.');
     }
   });
 
