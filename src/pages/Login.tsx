@@ -999,13 +999,13 @@ export default function Login() {
 
       {/* ═════════════ RIGHT — sign-in form ═════════════ */}
       <motion.div
-        className="absolute right-0 top-0 z-10 flex h-full w-full items-center justify-center overflow-y-auto border-slate-200 md:w-[43%] md:border-l"
+        className="absolute right-0 top-0 z-10 flex h-full w-full justify-center overflow-y-auto border-slate-200 md:w-[43%] md:border-l"
         style={{ backgroundColor: PANEL_BG }}
         initial={false}
         animate={slideOut ? { x: '100%', opacity: 0 } : { x: '0%', opacity: 1 }}
         transition={PANEL_T}
       >
-        <div className="w-full max-w-[372px] px-7 py-10">
+        <div className="my-auto w-full max-w-[372px] px-7 py-8">
           {/* Logo */}
           <Logo className="mb-7 justify-center" iconClassName="h-10 w-10" textClassName="text-[36px]" />
 

@@ -19,8 +19,26 @@ import type {
   WishlistEntry,
 } from '../types/trackedProduct';
 
+const DEFAULT_PROD_API_URL = 'https://compario-gzab.onrender.com/api';
+
+function resolveApiBaseUrl(): string {
+  const configured = String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+
+  if (
+    typeof window !== 'undefined' &&
+    !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)
+  ) {
+    return DEFAULT_PROD_API_URL;
+  }
+
+  return 'http://localhost:5001/api';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5001/api',
+  baseURL: API_BASE_URL,
   withCredentials: true,
 });
 
@@ -53,8 +71,12 @@ export function extractApiError(
       | undefined;
 
     if (!err.response) {
+      const originLabel = API_BASE_URL.replace(/\/api$/i, '');
+      const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(originLabel);
       return {
-        message: 'Cannot reach the Compario server (http://localhost:5001). Please make sure it is running.',
+        message: isLocal
+          ? `Cannot reach the Compario server (${originLabel}). Please make sure it is running.`
+          : `Cannot reach the Compario server (${originLabel}). If the backend is waking up, please wait a few seconds and try again.`,
         code: 'NETWORK_ERROR',
       };
     }
