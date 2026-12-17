@@ -79,8 +79,9 @@ export default function DealIntelligenceSection({
     }))
     .filter((pt) => Number.isFinite(pt.timestamp) && pt.price > 0);
 
+  const verifiedListings = getVerifiedListings(product.listings || [], safePrice);
   const verifiedByStore = new Map<string, number>();
-  for (const listing of getVerifiedListings(product.listings || [], safePrice)) {
+  for (const listing of verifiedListings) {
     if (listing.inStock === false) continue;
     const storeKey = listing.store.trim().toLowerCase();
     const price = Math.round(Number(listing.price));
@@ -96,7 +97,7 @@ export default function DealIntelligenceSection({
 
   const listedMrp = Math.max(
     Math.round(Number(product.mrp || 0)),
-    ...(product.listings || []).map((l) => Math.round(Number(l.mrp || 0)))
+    ...verifiedListings.map((listing) => Math.round(Number(listing.mrp || 0)))
   );
   const hasRealMrp = listedMrp > currentPrice;
   const stickerValue = hasRealMrp

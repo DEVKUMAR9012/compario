@@ -503,10 +503,6 @@ export default function PriceChart({
 
     const availableListings = verifiedListings.filter((listing) => listing.inStock !== false);
     const listingFilteredOutCount = rawVerifiedListings.length - verifiedListings.length;
-    const trustedStoreKeySet = new Set(
-      rawVerifiedListings.filter(isTrustedStore).map((listing) => storeKey(listing.store))
-    );
-
     const validParsedHistory: HistoryObservation[] = (priceHistory || [])
       .filter((point) => !excludedStoreKeys.has(storeKey(point.store)))
       .map((point) => {

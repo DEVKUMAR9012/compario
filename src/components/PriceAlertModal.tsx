@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -47,17 +47,17 @@ export default function PriceAlertModal({
   const [notifyTelegram, setNotifyTelegram] = useState(true);
   const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const clearCloseTimeout = () => {
+  const clearCloseTimeout = useCallback(() => {
     if (closeTimeoutRef.current !== null) {
       clearTimeout(closeTimeoutRef.current);
       closeTimeoutRef.current = null;
     }
-  };
+  }, []);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     clearCloseTimeout();
     onClose();
-  };
+  }, [clearCloseTimeout, onClose]);
 
   const { data: channels } = useQuery({
     queryKey: ['alert-channels'],
@@ -78,7 +78,7 @@ export default function PriceAlertModal({
       setError('');
       setAlreadyBelowTarget(false);
     }
-  }, [isOpen, currentPrice, initialTargetPrice]);
+  }, [isOpen, currentPrice, initialTargetPrice, clearCloseTimeout]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -86,16 +86,15 @@ export default function PriceAlertModal({
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        clearCloseTimeout();
-        onClose();
-      }
+      if (event.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, handleClose, clearCloseTimeout]);
 
-  useEffect(() => () => clearCloseTimeout(), []);
+  useEffect(() => () => {
+    if (closeTimeoutRef.current !== null) clearTimeout(closeTimeoutRef.current);
+  }, []);
 
   const mutation = useMutation({
     mutationFn: () =>
