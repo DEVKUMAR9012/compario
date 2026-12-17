@@ -318,7 +318,7 @@ function TargetAlertPillLabel({ viewBox, price }: AlertLabelProps) {
   const labelText = `Alert ${formatInr(price)}`;
   const pillWidth = Math.max(88, Math.round(labelText.length * 6.3 + 18));
   const minX = (viewBox?.x ?? 0) + 6;
-  const x = Math.max(minX, (viewBox?.x ?? 0) + (viewBox?.width ?? 0) - pillWidth - 18);
+  const x = Math.max(minX, (viewBox?.x ?? 0) + (viewBox?.width ?? 0) - pillWidth - 22);
   const y = Math.max(4, (viewBox?.y ?? 0) - 24);
   return (
     <g transform={`translate(${x}, ${y})`}>
@@ -831,12 +831,12 @@ export default function PriceChart({
     [computed.allStoreKeys, computed.chartData, computed.storeLabels]
   );
 
-  // Default: overlay top 2 stores alongside Best Price when multi-day history exists
+  // Default: overlay top 3 stores alongside Best Price (Amazon, Flipkart, Croma)
   const activeStoreKeys = useMemo(() => {
     if (enabledStoreKeys !== null) return enabledStoreKeys;
     return storeSeries
       .filter((s) => s.hasData)
-      .slice(0, 2)
+      .slice(0, 3)
       .map((s) => s.key);
   }, [enabledStoreKeys, storeSeries]);
 
@@ -922,6 +922,14 @@ export default function PriceChart({
     effectiveTargetPrice && computed.displayCurrentPrice > 0
       ? computed.displayCurrentPrice - effectiveTargetPrice
       : null;
+  const clampedTargetSlider =
+    effectiveTargetPrice !== null
+      ? Math.min(sliderMax, Math.max(sliderMin, effectiveTargetPrice))
+      : sliderMin;
+  const targetSliderPct =
+    sliderMax > sliderMin
+      ? Math.round(((clampedTargetSlider - sliderMin) / (sliderMax - sliderMin)) * 100)
+      : 50;
 
   const renderGlowingBestDot = (props: DotRenderProps) => {
     if (props.index !== computed.bestBucketIndex || props.cx == null || props.cy == null) {
@@ -1045,15 +1053,15 @@ export default function PriceChart({
         {!isChartMinimized && (
           <>
             {/* Unified Single-Toolbar Row */}
-            <div className="mt-3 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="mt-3 flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
               {/* Left Controls: Mode + Range + Smooth/Exact */}
-              <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
-                <div className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
+              <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 sm:gap-2.5">
+                <div className="inline-flex shrink-0 items-center rounded-xl border border-slate-200/90 bg-slate-50/70 p-0.5">
                   <button
                     type="button"
                     onClick={() => selectViewMode('best')}
-                    className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${viewMode === 'best'
-                      ? 'bg-emerald-700 text-white shadow-xs'
+                    className={`cursor-pointer rounded-lg px-3 py-1 text-[11px] font-semibold transition-all ${viewMode === 'best'
+                      ? 'bg-emerald-600 text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                       }`}
                   >
@@ -1062,8 +1070,8 @@ export default function PriceChart({
                   <button
                     type="button"
                     onClick={() => selectViewMode('compare')}
-                    className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${viewMode === 'compare'
-                      ? 'bg-emerald-700 text-white shadow-xs'
+                    className={`cursor-pointer rounded-lg px-3 py-1 text-[11px] font-semibold transition-all ${viewMode === 'compare'
+                      ? 'bg-emerald-600 text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                       }`}
                   >
@@ -1071,13 +1079,15 @@ export default function PriceChart({
                   </button>
                 </div>
 
-                <div className="flex max-w-full min-w-0 items-center overflow-x-auto rounded-full border border-slate-200 bg-slate-50/90 p-0.5">
+                <span className="hidden h-5 w-px bg-slate-200 sm:block" />
+
+                <div className="flex max-w-full min-w-0 shrink-0 items-center overflow-x-auto rounded-xl border border-slate-200/90 bg-white p-0.5">
                   {(['7D', '30D', '90D', '6M', '1Y', 'ALL'] as const).map((value) => (
                     <button
                       key={value}
                       type="button"
                       onClick={() => setRange(value)}
-                      className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${range === value
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${range === value
                         ? 'bg-[#0F172A] text-white shadow-xs'
                         : 'text-slate-500 hover:text-slate-900'
                         }`}
@@ -1087,7 +1097,7 @@ export default function PriceChart({
                   ))}
                 </div>
 
-                <div className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
+                <div className="inline-flex shrink-0 items-center rounded-xl border border-slate-200/90 bg-slate-50/70 p-0.5">
                   {(
                     [
                       ['monotone', 'Smooth'],
@@ -1098,7 +1108,7 @@ export default function PriceChart({
                       key={mode}
                       type="button"
                       onClick={() => setCurveMode(mode)}
-                      className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${curveMode === mode
+                      className={`cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-all ${curveMode === mode
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-500 hover:text-slate-800'
                         }`}
@@ -1271,16 +1281,16 @@ export default function PriceChart({
 
             {/* Interactive Target Price Alert Slider */}
             {effectiveTargetPrice !== null && computed.displayCurrentPrice > 0 && (
-              <div className="mt-4 flex flex-col gap-3 rounded-xl border border-slate-200/70 bg-slate-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-4">
-                <div className="flex items-center justify-between gap-2.5 sm:justify-start">
+              <div className="mt-4 flex flex-col gap-3 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-5 sm:px-4">
+                <div className="flex shrink-0 items-center justify-between gap-2.5 sm:justify-start">
                   <span className="text-xs font-semibold text-slate-700">Target Price Alert Line</span>
                   <span className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-bold tabular-nums text-amber-800">
                     {formatInr(effectiveTargetPrice)}
                   </span>
                 </div>
 
-                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
-                  <div className="flex flex-1 items-center gap-2.5 sm:w-52 md:w-64">
+                <div className="flex flex-1 flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-end sm:gap-3.5">
+                  <div className="flex flex-1 items-center gap-2.5 sm:max-w-md lg:max-w-lg">
                     <span className="text-[11px] font-medium tabular-nums text-slate-400">
                       {formatCompactInr(sliderMin)}
                     </span>
@@ -1289,10 +1299,13 @@ export default function PriceChart({
                       min={sliderMin}
                       max={sliderMax}
                       step={sliderStep}
-                      value={Math.min(sliderMax, Math.max(sliderMin, effectiveTargetPrice))}
+                      value={clampedTargetSlider}
                       onChange={(e) => setDraftTargetPrice(Number(e.target.value))}
                       aria-label="Target price alert threshold"
-                      className="h-2 w-full min-w-0 cursor-pointer appearance-none rounded-full bg-slate-200 accent-amber-500 sm:h-1.5"
+                      style={{
+                        background: `linear-gradient(to right, #F59E0B 0%, #F59E0B ${targetSliderPct}%, #E2E8F0 ${targetSliderPct}%, #E2E8F0 100%)`,
+                      }}
+                      className="h-2 w-full min-w-0 cursor-pointer appearance-none rounded-full accent-amber-500 sm:h-1.5"
                     />
                     <span className="text-[11px] font-medium tabular-nums text-slate-400">
                       {formatCompactInr(sliderMax)}
@@ -1303,7 +1316,7 @@ export default function PriceChart({
                     <button
                       type="button"
                       onClick={() => onSetPriceAlert(effectiveTargetPrice)}
-                      className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white transition hover:bg-emerald-800 sm:w-auto sm:py-1.5"
+                      className="inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-emerald-700 sm:w-auto sm:py-1.5"
                     >
                       <BellRing className="h-3.5 w-3.5" />
                       Save Alert
