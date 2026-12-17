@@ -463,6 +463,7 @@ export default function PriceChart({
   onSetPriceAlert,
 }: PriceChartProps) {
   const [range, setRange] = useState<Range>('90D');
+  const [viewMode, setViewMode] = useState<'best' | 'compare'>('best');
   const [curveMode, setCurveMode] = useState<CurveMode>('monotone');
   const [showBestSeries, setShowBestSeries] = useState(true);
   const [enabledStoreKeys, setEnabledStoreKeys] = useState<string[] | null>(null);
@@ -846,6 +847,16 @@ export default function PriceChart({
     });
   };
 
+  const selectViewMode = (mode: 'best' | 'compare') => {
+    setViewMode(mode);
+    setShowBestSeries(true);
+    if (mode === 'compare') {
+      setEnabledStoreKeys(storeSeries.filter((s) => s.hasData).map((s) => s.key));
+    } else {
+      setEnabledStoreKeys(null);
+    }
+  };
+
   // Interactive target slider bounds
   const sliderMin = Math.max(
     100,
@@ -939,159 +950,206 @@ export default function PriceChart({
 
   return (
     <div className="w-full space-y-4 sm:space-y-5">
-      {/* Main Chart Card */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
-        {/* Top Row: Signal Badges (Left) + Range Pills & Minimize Controls (Right) */}
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-50" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600" />
-              </span>
+      {/* Top Product & Signal Header (Above Main Chart Card) */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            {productTitle && (
+              <h3 className="truncate text-lg font-bold tracking-tight text-slate-950 sm:text-xl">
+                {productTitle}
+              </h3>
+            )}
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
               {computed.isLowHistory
                 ? 'Live Baseline Active'
                 : computed.allTimeLow && computed.displayCurrentPrice <= computed.allTimeLow * 1.01
                   ? `Lowest in ${range}`
                   : 'Verified Price Trend'}
             </span>
-            <span className="inline-flex items-center rounded-full border border-slate-200/80 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600">
-              One point per bucket · Outliers filtered
+            <span className="inline-flex items-center rounded-full border border-slate-200/80 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+              Verified Data · Outliers filtered
             </span>
           </div>
 
-          <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 self-start sm:self-auto">
-            {!isChartMinimized && (
-              <div className="flex max-w-full min-w-0 items-center overflow-x-auto rounded-full border border-slate-200 bg-slate-50/90 p-0.5">
-                {(['7D', '30D', '90D', '6M', '1Y', 'ALL'] as const).map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setRange(value)}
-                    className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${range === value
-                      ? 'bg-[#0F172A] text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900'
-                      }`}
-                  >
-                    {value}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setIsChartMinimized((v) => !v)}
-              aria-expanded={!isChartMinimized}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
-            >
-              <span>{isChartMinimized ? 'Expand' : 'Minimize'}</span>
-              {isChartMinimized ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronUp className="h-3.5 w-3.5" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleAllPanels}
-              className="inline-flex cursor-pointer items-center rounded-full border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
-            >
-              {allMinimized ? 'Expand All' : 'Minimize All'}
-            </button>
-          </div>
-        </div>
-
-        {/* Second Row: Product Title + Big Price (Left) + Store Series Filter Pills (Right) */}
-        <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-          <div className="min-w-0">
-            {productTitle && (
-              <h3 className="truncate text-base font-bold text-slate-950 sm:text-lg">
-                {productTitle}
-              </h3>
-            )}
-
-            {computed.displayCurrentPrice > 0 && (
-              <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
-                <span className="text-2xl font-extrabold leading-tight tracking-tight tabular-nums text-slate-950 sm:text-[32px]">
-                  {formatInr(computed.displayCurrentPrice)}
-                </span>
-                {computed.pctVsAvg !== null && computed.pctVsAvg !== 0 && (
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${computed.pctVsAvg > 0
-                      ? 'bg-emerald-50 text-emerald-700'
-                      : 'bg-rose-50 text-rose-700'
-                      }`}
-                  >
-                    {computed.pctVsAvg > 0 ? (
-                      <>
-                        <TrendingDown className="h-3 w-3" />↓ {computed.pctVsAvg}% vs avg
-                      </>
-                    ) : (
-                      <>↑ {Math.abs(computed.pctVsAvg)}% vs avg</>
-                    )}
-                  </span>
-                )}
-                {computed.peakPrice > computed.displayCurrentPrice && (
-                  <span className="text-xs font-medium text-slate-400 line-through tabular-nums sm:text-sm">
-                    {formatInr(computed.peakPrice)} {mrp && mrp > 0 ? 'MRP' : 'Peak'}
-                  </span>
-                )}
-                {isChartMinimized && computed.allTimeLow && (
-                  <span className="text-xs font-medium text-slate-500">
-                    · Low {formatInr(computed.allTimeLow)}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {!isChartMinimized && (
-            <div className="flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-x-auto pb-1 md:w-auto md:max-w-[54%] md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
-              <button
-                type="button"
-                onClick={() => setShowBestSeries((v) => !v)}
-                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${showBestSeries
-                  ? 'border-emerald-200/90 bg-white text-slate-900 shadow-2xs'
-                  : 'border-slate-200/70 bg-slate-50/60 text-slate-400 hover:text-slate-700'
-                  }`}
-              >
+          {computed.displayCurrentPrice > 0 && (
+            <div className="mt-1.5 flex flex-wrap items-baseline gap-2.5">
+              <span className="text-2xl font-extrabold leading-tight tracking-tight tabular-nums text-slate-950 sm:text-[32px]">
+                {formatInr(computed.displayCurrentPrice)}
+              </span>
+              {computed.pctVsAvg !== null && computed.pctVsAvg !== 0 && (
                 <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: showBestSeries ? BEST_PRICE_COLOR : '#CBD5E1' }}
-                />
-                Best Price
-              </button>
-
-              {storeSeries
-                .filter((s) => s.hasData)
-                .map((series) => {
-                  const active = activeStoreKeys.includes(series.key);
-                  return (
-                    <button
-                      key={series.key}
-                      type="button"
-                      onClick={() => toggleStorePill(series.key)}
-                      className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${active
-                        ? 'border-slate-200 bg-white text-slate-900 shadow-2xs'
-                        : 'border-slate-200/60 bg-slate-50/60 text-slate-400 hover:text-slate-700'
-                        }`}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: active ? series.color : '#CBD5E1' }}
-                      />
-                      {series.label}
-                    </button>
-                  );
-                })}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold ${computed.pctVsAvg > 0
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-rose-50 text-rose-700'
+                    }`}
+                >
+                  {computed.pctVsAvg > 0 ? (
+                    <>
+                      <TrendingDown className="h-3 w-3" />↓ {computed.pctVsAvg}% vs avg
+                    </>
+                  ) : (
+                    <>↑ {Math.abs(computed.pctVsAvg)}% vs avg</>
+                  )}
+                </span>
+              )}
+              {computed.peakPrice > computed.displayCurrentPrice && (
+                <span className="text-xs font-medium text-slate-400 line-through tabular-nums sm:text-sm">
+                  {formatInr(computed.peakPrice)} {mrp && mrp > 0 ? 'MRP' : 'Peak'}
+                </span>
+              )}
             </div>
           )}
         </div>
 
+        <button
+          type="button"
+          onClick={toggleAllPanels}
+          className="inline-flex shrink-0 cursor-pointer items-center self-start rounded-full border border-emerald-200 bg-emerald-50/80 px-3 py-1 text-[11px] font-semibold text-emerald-800 transition hover:bg-emerald-100"
+        >
+          {allMinimized ? 'Expand All' : 'Minimize All'}
+        </button>
+      </div>
+
+      {/* Main Chart Card */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm sm:p-6">
+        {/* Card Title + Minimize */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <h4 className="text-xs font-bold tracking-tight text-slate-900 sm:text-sm">
+              Price Trend (INR)
+            </h4>
+            {isChartMinimized && computed.displayCurrentPrice > 0 && (
+              <span className="text-xs font-medium text-slate-500 tabular-nums">
+                · Current {formatInr(computed.displayCurrentPrice)}
+                {computed.allTimeLow ? ` · Low ${formatInr(computed.allTimeLow)}` : ''}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsChartMinimized((v) => !v)}
+            aria-expanded={!isChartMinimized}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100"
+          >
+            <span>{isChartMinimized ? 'Expand' : 'Minimize'}</span>
+            {isChartMinimized ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronUp className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+
         {!isChartMinimized && (
           <>
+            {/* Unified Single-Toolbar Row */}
+            <div className="mt-3 flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+              {/* Left Controls: Mode + Range + Smooth/Exact */}
+              <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => selectViewMode('best')}
+                    className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${viewMode === 'best'
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                  >
+                    Best Price
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectViewMode('compare')}
+                    className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-semibold transition-all ${viewMode === 'compare'
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                  >
+                    Compare Stores
+                  </button>
+                </div>
+
+                <div className="flex max-w-full min-w-0 items-center overflow-x-auto rounded-full border border-slate-200 bg-slate-50/90 p-0.5">
+                  {(['7D', '30D', '90D', '6M', '1Y', 'ALL'] as const).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setRange(value)}
+                      className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${range === value
+                        ? 'bg-[#0F172A] text-white shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900'
+                        }`}
+                    >
+                      {value}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
+                  {(
+                    [
+                      ['monotone', 'Smooth'],
+                      ['stepAfter', 'Exact'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setCurveMode(mode)}
+                      className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${curveMode === mode
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Right Controls: Store Series Legend Pills */}
+              <div className="flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-x-auto pb-1 lg:w-auto lg:flex-wrap lg:justify-end lg:overflow-visible lg:pb-0">
+                <button
+                  type="button"
+                  onClick={() => setShowBestSeries((v) => !v)}
+                  className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${showBestSeries
+                    ? 'border-emerald-200/90 bg-white text-slate-900 shadow-2xs'
+                    : 'border-slate-200/70 bg-slate-50/60 text-slate-400 hover:text-slate-700'
+                    }`}
+                >
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: showBestSeries ? BEST_PRICE_COLOR : '#CBD5E1' }}
+                  />
+                  Best Price
+                </button>
+
+                {storeSeries
+                  .filter((s) => s.hasData)
+                  .map((series) => {
+                    const active = activeStoreKeys.includes(series.key);
+                    return (
+                      <button
+                        key={series.key}
+                        type="button"
+                        onClick={() => toggleStorePill(series.key)}
+                        className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-all ${active
+                          ? 'border-slate-200 bg-white text-slate-900 shadow-2xs'
+                          : 'border-slate-200/60 bg-slate-50/60 text-slate-400 hover:text-slate-700'
+                          }`}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: active ? series.color : '#CBD5E1' }}
+                        />
+                        {series.label}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
 
             {/* Chart Area */}
             {chartPrices.length === 0 ? (
@@ -1255,97 +1313,57 @@ export default function PriceChart({
               </div>
             )}
 
-            {/* 4 Fintech Stat Cards */}
-            <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
-              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3 sm:p-3.5">
-                <p className="text-[11px] font-medium text-slate-500">Lowest Price</p>
-                <p className="mt-1 text-base font-extrabold tabular-nums text-emerald-700 sm:text-lg">
-                  {computed.allTimeLow ? formatInr(computed.allTimeLow) : '—'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">Best tracked bucket</p>
-              </div>
-
-              <div className="rounded-xl border border-slate-200/80 bg-white p-3 sm:p-3.5">
-                <p className="text-[11px] font-medium text-slate-500">Average Price</p>
-                <p className="mt-1 text-base font-extrabold tabular-nums text-slate-900 sm:text-lg">
-                  {computed.windowAverage || computed.displayCurrentPrice
-                    ? formatInr(computed.windowAverage || computed.displayCurrentPrice)
-                    : '—'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {computed.isLowHistory
-                    ? computed.availableListings.length >= 2
-                      ? 'Live multi-store avg'
-                      : 'Day-1 baseline price'
-                    : `Across ${range} window`}
-                </p>
-              </div>
-
-              <div className="rounded-xl border border-slate-200/80 bg-white p-3 sm:p-3.5">
-                <p className="text-[11px] font-medium text-slate-500">Highest Price</p>
-                <p className="mt-1 text-base font-extrabold tabular-nums text-slate-900 sm:text-lg">
-                  {computed.peakPrice > 0 ? formatInr(computed.peakPrice) : '—'}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">Peak listed price</p>
-              </div>
-
-              <div className="rounded-xl border border-slate-200/80 bg-white p-3 sm:p-3.5">
-                <p className="text-[11px] font-medium text-slate-500">Savings vs Peak</p>
-                <p className="mt-1 text-base font-extrabold tabular-nums text-slate-900 sm:text-lg">
-                  {formatInr(savingsVsPeak)}
-                </p>
-                <p className="mt-0.5 text-[11px] text-slate-500">
-                  {gapToTarget !== null
-                    ? gapToTarget <= 0
-                      ? 'Below target alert'
-                      : `${formatInr(gapToTarget)} above target`
-                    : 'Verified drop'}
-                </p>
-              </div>
-            </div>
-
-            {/* Footer Metadata + Curve Style Switch */}
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs text-slate-500">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                  {computed.isLowHistory
-                    ? `Day 1 baseline from ${computed.observationCount} observation${computed.observationCount === 1 ? '' : 's'} (auto-checks every 6h)`
-                    : `Verified from ${computed.observationCount} observations across ${computed.distinctHistoryDays} days`}
-                </span>
-                {computed.filteredOutCount > 0 && (
-                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
-                    {computed.filteredOutCount} outlier{computed.filteredOutCount === 1 ? '' : 's'} excluded
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-slate-400">Curve:</span>
-                <div className="flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
-                  {(
-                    [
-                      ['monotone', 'Smooth'],
-                      ['stepAfter', 'Exact'],
-                    ] as const
-                  ).map(([mode, label]) => (
-                    <button
-                      key={mode}
-                      type="button"
-                      onClick={() => setCurveMode(mode)}
-                      className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${curveMode === mode
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
           </>
         )}
+      </div>
+
+      {/* 4 Fintech Stat Cards (Clean Standalone Row Below Chart Card) */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-4 shadow-2xs">
+          <p className="text-[11px] font-medium text-slate-500">Lowest Price</p>
+          <p className="mt-1 text-lg font-extrabold tabular-nums text-emerald-700 sm:text-xl">
+            {computed.allTimeLow ? formatInr(computed.allTimeLow) : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Best tracked bucket</p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+          <p className="text-[11px] font-medium text-slate-500">Average Price</p>
+          <p className="mt-1 text-lg font-extrabold tabular-nums text-slate-900 sm:text-xl">
+            {computed.windowAverage || computed.displayCurrentPrice
+              ? formatInr(computed.windowAverage || computed.displayCurrentPrice)
+              : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {computed.isLowHistory
+              ? computed.availableListings.length >= 2
+                ? 'Live multi-store avg'
+                : 'Day-1 baseline price'
+              : `Across ${range} window`}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+          <p className="text-[11px] font-medium text-slate-500">Highest Price</p>
+          <p className="mt-1 text-lg font-extrabold tabular-nums text-slate-900 sm:text-xl">
+            {computed.peakPrice > 0 ? formatInr(computed.peakPrice) : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">Peak listed price</p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+          <p className="text-[11px] font-medium text-slate-500">Savings vs Peak</p>
+          <p className="mt-1 text-lg font-extrabold tabular-nums text-slate-900 sm:text-xl">
+            {formatInr(savingsVsPeak)}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            {gapToTarget !== null
+              ? gapToTarget <= 0
+                ? 'Below target alert'
+                : `${formatInr(gapToTarget)} above target`
+              : 'Verified drop'}
+          </p>
+        </div>
       </div>
 
       {/* Bottom 2-Column Intelligence Row: Cross-Store Price Breakdown + Smart Buy-Timing Gauge */}
@@ -1455,20 +1473,22 @@ export default function PriceChart({
                 </div>
 
                 {computed.availableListings.length > 6 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllStores((v) => !v)}
-                    className="mt-4 inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-                  >
-                    {showAllStores
-                      ? 'Show fewer'
-                      : `Show all ${computed.availableListings.length} stores`}
-                    {showAllStores ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+                  <div className="mt-4 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllStores((v) => !v)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-xs font-semibold text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+                    >
+                      {showAllStores
+                        ? 'Show fewer'
+                        : `Show all ${computed.availableListings.length} verified stores`}
+                      {showAllStores ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
                 )}
               </>
             )}
@@ -1490,6 +1510,50 @@ export default function PriceChart({
             isMinimized={isGaugeMinimized}
             onToggleMinimize={() => setIsGaugeMinimized((v) => !v)}
           />
+        </div>
+      </div>
+
+      {/* Bottom Verification Metadata & Interactive Chart Legend Pills */}
+      <div className="flex flex-col gap-3 border-t border-slate-200/70 pt-3 text-xs text-slate-500 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+            {computed.isLowHistory
+              ? `Day 1 baseline from ${computed.observationCount} observation${computed.observationCount === 1 ? '' : 's'} (auto-checks every 6h)`
+              : `Verified price data from ${computed.observationCount} observations across ${computed.distinctHistoryDays} days`}
+          </span>
+          {computed.filteredOutCount > 0 && (
+            <span className="text-slate-400">
+              · {computed.filteredOutCount} outlier observation{computed.filteredOutCount === 1 ? '' : 's'} excluded
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {computed.displayCurrentPrice > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 tabular-nums">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
+              Current Price ({formatInr(computed.displayCurrentPrice)})
+            </span>
+          )}
+          {(computed.windowAverage || computed.displayCurrentPrice) > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 tabular-nums">
+              <span className="w-3 border-t-2 border-dashed border-slate-400" />
+              Average ({formatInr(computed.windowAverage || computed.displayCurrentPrice)})
+            </span>
+          )}
+          {computed.allTimeLow && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 tabular-nums">
+              <span className="w-3 border-t-2 border-dotted border-slate-500" />
+              All-Time Low ({formatInr(computed.allTimeLow)})
+            </span>
+          )}
+          {effectiveTargetPrice && effectiveTargetPrice > 0 && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 tabular-nums">
+              <span className="w-3 border-t-2 border-dashed border-amber-500" />
+              Target Alert ({formatInr(effectiveTargetPrice)})
+            </span>
+          )}
         </div>
       </div>
     </div>
