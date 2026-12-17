@@ -514,9 +514,18 @@ export default function FoodCompare() {
               Chrome extension reads your real cart directly inside your open browser tab and syncs it right here:
             </p>
             <ol className="list-decimal pl-5 space-y-1 text-slate-700">
+              <li>
+                <a
+                  href="/downloads/compario-extension.zip"
+                  download="compario-extension.zip"
+                  className="font-semibold text-emerald-800 underline hover:text-emerald-950"
+                >
+                  Download compario-extension.zip (Free)
+                </a>{' '}
+                and extract it — or on this PC use <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">C:\Compario\extension</code> directly.
+              </li>
               <li>Open <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">chrome://extensions</code> in Chrome/Edge and enable <strong>Developer mode</strong>.</li>
-              <li>Click <strong>Load unpacked</strong> and select the <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">C:\Compario\extension</code> folder.</li>
-              <li>Open any restaurant on <strong>Zomato</strong> or <strong>Swiggy</strong> (or Amazon/Flipkart) — the Compario pill pops up automatically and syncs live carts to this page!</li>
+              <li>Click <strong>Load unpacked</strong> and select the extension folder. Open any restaurant on <strong>Zomato</strong> or <strong>Swiggy</strong> (or Amazon/Flipkart) to compare live!</li>
             </ol>
           </div>
         )}

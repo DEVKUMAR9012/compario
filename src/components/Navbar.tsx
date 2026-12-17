@@ -197,6 +197,7 @@ export default function Navbar() {
               <Link to="/compare" className={`transition-colors ${isActivePath('/compare') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Compare</Link>
               <Link to="/food" className={`transition-colors ${isActivePath('/food') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Food</Link>
               <Link to="/drops" className={`transition-colors ${isActivePath('/drops') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Price Drops</Link>
+              <Link to="/extension" className={`transition-colors ${isActivePath('/extension') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Extension</Link>
               <Link to="/search" className={`transition-colors ${isActivePath('/search') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Browse</Link>
             </div>
 
@@ -241,6 +242,7 @@ export default function Navbar() {
                 ['/compare', 'Compare'],
                 ['/food', 'Food'],
                 ['/drops', 'Price Drops'],
+                ['/extension', 'Extension'],
                 ['/search', 'Browse'],
               ].map(([path, label]) => (
                 <Link
@@ -303,6 +305,7 @@ export default function Navbar() {
             <Link to="/compare" className={`text-sm font-medium transition-colors ${isActivePath('/compare') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Compare</Link>
             <Link to="/food" className={`text-sm font-medium transition-colors ${isActivePath('/food') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Food</Link>
             <Link to="/drops" className={`text-sm font-medium transition-colors ${isActivePath('/drops') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Price Drops</Link>
+            <Link to="/extension" className={`text-sm font-medium transition-colors ${isActivePath('/extension') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Extension</Link>
           </div>
 
           {/* Action Icons */}
@@ -367,6 +370,7 @@ export default function Navbar() {
               ['/compare', 'Compare'],
               ['/food', 'Food'],
               ['/drops', 'Price Drops'],
+              ['/extension', 'Extension'],
               ['/search', 'Browse'],
             ].map(([path, label]) => (
               <Link

@@ -14,6 +14,7 @@ import Wishlist from "./pages/Wishlist"
 import PriceDrops from "./pages/PriceDrops"
 import Categories from "./pages/Categories"
 import FoodCompare from "./pages/FoodCompare"
+import ExtensionGuide from "./pages/ExtensionGuide"
 import Login from "./pages/Login"
 
 const queryClient = new QueryClient()
@@ -40,6 +41,7 @@ function App() {
                       <Route path="/" element={<Home />} />
                       <Route path="/categories" element={<Categories />} />
                       <Route path="/food" element={<FoodCompare />} />
+                      <Route path="/extension" element={<ExtensionGuide />} />
                       <Route path="/search" element={<SearchResults />} />
                       <Route path="/compare" element={<CompareProducts />} />
                       <Route path="/product/:id" element={<ProductDetails />} />
