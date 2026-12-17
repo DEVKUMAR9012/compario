@@ -115,6 +115,9 @@ const INR_AXIS_STEPS = [
   100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000,
 ];
 
+const TRUSTED_STORE_NAMES =
+  /amazon|flipkart|croma|reliance\s*digital|vijay\s*sales|tata\s*cliq|jiomart|poorvika|sangeetha|lotus\s*electronics|apple|samsung/i;
+
 let clockSnapshot = Date.now();
 let clockInterval: ReturnType<typeof setInterval> | null = null;
 const clockSubscribers = new Set<() => void>();
@@ -203,7 +206,19 @@ function getRoundedPriceAxis(minimum: number, maximum: number) {
   return { domain: [lower, upper] as [number, number], ticks };
 }
 
-function formatAxisDate(timestamp: number, includeYear = false, monthOnly = false) {
+function formatAxisDate(
+  timestamp: number,
+  includeYear = false,
+  monthOnly = false,
+  timeOnly = false
+) {
+  if (timeOnly) {
+    return new Intl.DateTimeFormat('en-IN', {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: 'Asia/Kolkata',
+    }).format(timestamp);
+  }
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     ...(monthOnly ? {} : { day: '2-digit' as const }),
@@ -494,15 +509,27 @@ export default function PriceChart({
     }
 
     const rawVerifiedListings = Array.from(rawVerifiedByStore.values());
+    const trustedListingsCount = rawVerifiedListings.filter(isTrustedStore).length;
     const trustedAnchor =
       getRobustLiveAnchor(rawVerifiedListings) ||
       (currentBestPrice > 0 ? Math.round(currentBestPrice) : null);
 
     const verifiedListings = getVerifiedListings(rawVerifiedListings, currentBestPrice)
+      .filter(
+        (listing) =>
+          !trustedAnchor ||
+          trustedListingsCount < 2 ||
+          isTrustedStore(listing) ||
+          listing.price >= trustedAnchor * 0.72
+      )
       .sort((a, b) => a.price - b.price);
 
     const availableListings = verifiedListings.filter((listing) => listing.inStock !== false);
     const listingFilteredOutCount = rawVerifiedListings.length - verifiedListings.length;
+    const trustedStoreKeySet = new Set(
+      rawVerifiedListings.filter(isTrustedStore).map((listing) => storeKey(listing.store))
+    );
+
     const validParsedHistory: HistoryObservation[] = (priceHistory || [])
       .filter((point) => !excludedStoreKeys.has(storeKey(point.store)))
       .map((point) => {
@@ -524,9 +551,20 @@ export default function PriceChart({
           (point.inStock ? Number.isFinite(point.price) && point.price > 0 : true)
       );
 
-    const rawHistory: HistoryObservation[] = validParsedHistory.sort(
-      (a, b) => a.timestamp - b.timestamp
-    );
+    const rawHistory: HistoryObservation[] = validParsedHistory
+      .filter(
+        (point) =>
+          !(
+            trustedListingsCount >= 2 &&
+            trustedAnchor &&
+            point.inStock &&
+            !trustedStoreKeySet.has(point.storeKey) &&
+            !TRUSTED_STORE_NAMES.test(point.store) &&
+            point.price < trustedAnchor * 0.68
+          )
+      )
+      .sort((a, b) => a.timestamp - b.timestamp);
+    const historyOutlierCount = validParsedHistory.length - rawHistory.length;
 
     const history: HistoryObservation[] =
       rawHistory.length > 0
@@ -634,7 +672,7 @@ export default function PriceChart({
       observationsByDay.set(day, bucket);
     }
 
-    const chartData: ChartPoint[] = dailyInRange.map((bestPoint) => {
+    const rawChartData: ChartPoint[] = dailyInRange.map((bestPoint) => {
       const timestamp = new Date(bestPoint.recordedAt).getTime();
       const dayObservations = observationsByDay.get(indiaDayKey(timestamp)) || [];
       const row: ChartPoint = {
@@ -657,6 +695,43 @@ export default function PriceChart({
       return row;
     });
 
+    const displayCurrentPrice = Math.round(
+      availableListings[0]?.price ||
+      dailyHistory[dailyHistory.length - 1]?.price ||
+      currentBestPrice ||
+      0
+    );
+
+    const chartData: ChartPoint[] = (() => {
+      if (rawChartData.length >= 2) return rawChartData;
+      const basePoint: ChartPoint | null =
+        rawChartData.length === 1
+          ? { ...rawChartData[0] }
+          : displayCurrentPrice > 0
+            ? {
+              timestamp: now,
+              bestPrice: displayCurrentPrice,
+              bestStore: availableListings[0]?.store || currentBestStore || 'Online Store',
+            }
+            : null;
+      if (!basePoint) return [];
+
+      for (const key of allStoreKeys) {
+        if (basePoint[storeDataKey(key)] == null) {
+          const liveMatch = availableListings.find((l) => storeKey(l.store) === key);
+          basePoint[storeDataKey(key)] = liveMatch ? Math.round(liveMatch.price) : null;
+        }
+      }
+
+      const halfDayMs = 12 * 60 * 60 * 1000;
+      const endTs = Math.max(basePoint.timestamp, now);
+      const startTs = Math.min(basePoint.timestamp, endTs) - halfDayMs;
+      return [
+        { ...basePoint, timestamp: startTs },
+        { ...basePoint, timestamp: endTs },
+      ];
+    })();
+
     // Find index of the single best-price bucket (prefer latest if tied)
     let bestBucketIndex = -1;
     let bestBucketVal = Infinity;
@@ -666,13 +741,6 @@ export default function PriceChart({
         bestBucketIndex = idx;
       }
     });
-
-    const displayCurrentPrice = Math.round(
-      availableListings[0]?.price ||
-      dailyHistory[dailyHistory.length - 1]?.price ||
-      currentBestPrice ||
-      0
-    );
 
     // Volatility (Coefficient of Variation) & Smart Buy-Timing Score (0-100)
     let volatility: 'Low' | 'Moderate' | 'High' | 'Baseline' = 'Baseline';
@@ -742,7 +810,7 @@ export default function PriceChart({
         currentBestStore ||
         dailyHistory[dailyHistory.length - 1]?.store ||
         '',
-      filteredOutCount: listingFilteredOutCount + sanitizedHistory.filteredOutCount,
+      filteredOutCount: listingFilteredOutCount + historyOutlierCount + sanitizedHistory.filteredOutCount,
       volatility,
       timingScore,
       timingMeta,
@@ -828,7 +896,7 @@ export default function PriceChart({
   const chartSpanDays =
     computed.chartData.length >= 2
       ? (computed.chartData[computed.chartData.length - 1].timestamp - computed.chartData[0].timestamp) /
-        (24 * 60 * 60 * 1000)
+      (24 * 60 * 60 * 1000)
       : 0;
 
   const comparisonListings = showAllStores
@@ -837,19 +905,6 @@ export default function PriceChart({
   const comparisonPrices = computed.availableListings.map((l) => Math.round(l.price));
   const minStorePrice = comparisonPrices[0] || computed.displayCurrentPrice;
   const maxStorePrice = comparisonPrices[comparisonPrices.length - 1] || minStorePrice;
-  const medianStorePrice = comparisonPrices.length
-    ? comparisonPrices.length % 2
-      ? comparisonPrices[Math.floor(comparisonPrices.length / 2)]
-      : Math.round(
-        (comparisonPrices[comparisonPrices.length / 2 - 1] +
-          comparisonPrices[comparisonPrices.length / 2]) /
-        2
-      )
-    : minStorePrice;
-  const medianMarkerPos =
-    maxStorePrice === minStorePrice
-      ? 50
-      : ((medianStorePrice - minStorePrice) / (maxStorePrice - minStorePrice)) * 100;
 
   const savingsVsPeak = Math.max(0, computed.peakPrice - computed.displayCurrentPrice);
   const gapToTarget =
@@ -906,7 +961,7 @@ export default function PriceChart({
           </div>
 
           <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2 self-start sm:self-auto">
-            {!computed.isLowHistory && !isChartMinimized && (
+            {!isChartMinimized && (
               <div className="flex max-w-full min-w-0 items-center overflow-x-auto rounded-full border border-slate-200 bg-slate-50/90 p-0.5">
                 {(['7D', '30D', '90D', '6M', '1Y', 'ALL'] as const).map((value) => (
                   <button
@@ -992,7 +1047,7 @@ export default function PriceChart({
             )}
           </div>
 
-          {!computed.isLowHistory && !isChartMinimized && (
+          {!isChartMinimized && (
             <div className="flex w-full max-w-full min-w-0 items-center gap-1.5 overflow-x-auto pb-1 md:w-auto md:max-w-[54%] md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
               <button
                 type="button"
@@ -1038,51 +1093,8 @@ export default function PriceChart({
         {!isChartMinimized && (
           <>
 
-            {/* Chart Area OR Smart Day-1 Baseline Card */}
-            {computed.isLowHistory ? (
-              <div className="mt-4 rounded-2xl border border-slate-200/80 bg-gradient-to-br from-slate-50/60 via-white to-emerald-50/50 p-4 sm:mt-5 sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
-                      Day 1 Verified Spread · {computed.currentBestStore || 'Best Store'}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Auto-checks every 6 hours · Full multi-day curve unlocks automatically after Day 2
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-5">
-                  <div className="relative h-2.5 rounded-full bg-slate-100">
-                    <div className="absolute inset-0 rounded-full bg-gradient-to-r from-emerald-500 via-emerald-400 to-slate-300" />
-                    <span
-                      className="absolute -top-1 h-4.5 w-4.5 -translate-x-1/2 rounded-full border-[3px] border-white bg-[#0F172A] shadow-md"
-                      style={{ left: `${medianMarkerPos}%` }}
-                    />
-                  </div>
-                  <div className="mt-2.5 grid grid-cols-3 text-xs">
-                    <div>
-                      <span className="text-slate-500">Lowest</span>
-                      <p className="font-bold tabular-nums text-emerald-700">
-                        {formatInr(minStorePrice)}
-                      </p>
-                    </div>
-                    <div className="text-center">
-                      <span className="text-slate-500">Median</span>
-                      <p className="font-bold tabular-nums text-slate-800">
-                        {formatInr(medianStorePrice)}
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-slate-500">Highest</span>
-                      <p className="font-bold tabular-nums text-slate-800">
-                        {formatInr(maxStorePrice)}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : chartPrices.length === 0 ? (
+            {/* Chart Area */}
+            {chartPrices.length === 0 ? (
               <div className="mt-5 flex h-[220px] items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 text-sm text-slate-600 sm:h-[270px]">
                 <Clock className="h-4 w-4 text-emerald-700" />
                 <span>Select at least one series or wider timeframe to display price history.</span>
@@ -1107,7 +1119,12 @@ export default function PriceChart({
                       scale="time"
                       domain={['dataMin', 'dataMax']}
                       tickFormatter={(value) =>
-                        formatAxisDate(Number(value), chartSpansMultipleYears, chartSpanDays > 120)
+                        formatAxisDate(
+                          Number(value),
+                          chartSpansMultipleYears,
+                          chartSpanDays > 120,
+                          chartSpanDays <= 2
+                        )
                       }
                       axisLine={false}
                       tickLine={false}
@@ -1251,10 +1268,16 @@ export default function PriceChart({
               <div className="rounded-xl border border-slate-200/80 bg-white p-3 sm:p-3.5">
                 <p className="text-[11px] font-medium text-slate-500">Average Price</p>
                 <p className="mt-1 text-base font-extrabold tabular-nums text-slate-900 sm:text-lg">
-                  {computed.windowAverage ? formatInr(computed.windowAverage) : '—'}
+                  {computed.windowAverage || computed.displayCurrentPrice
+                    ? formatInr(computed.windowAverage || computed.displayCurrentPrice)
+                    : '—'}
                 </p>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  {computed.isLowHistory ? 'Live multi-store avg' : `Across ${range} window`}
+                  {computed.isLowHistory
+                    ? computed.availableListings.length >= 2
+                      ? 'Live multi-store avg'
+                      : 'Day-1 baseline price'
+                    : `Across ${range} window`}
                 </p>
               </div>
 
@@ -1297,31 +1320,29 @@ export default function PriceChart({
                 )}
               </div>
 
-              {!computed.isLowHistory && (
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-slate-400">Curve:</span>
-                  <div className="flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
-                    {(
-                      [
-                        ['monotone', 'Smooth'],
-                        ['stepAfter', 'Exact'],
-                      ] as const
-                    ).map(([mode, label]) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setCurveMode(mode)}
-                        className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${curveMode === mode
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400">Curve:</span>
+                <div className="flex items-center rounded-full border border-slate-200 bg-slate-50 p-0.5">
+                  {(
+                    [
+                      ['monotone', 'Smooth'],
+                      ['stepAfter', 'Exact'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setCurveMode(mode)}
+                      className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-all ${curveMode === mode
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
             </div>
           </>
         )}
