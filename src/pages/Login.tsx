@@ -6,6 +6,7 @@ import {
   useTransform,
   useReducedMotion,
   type MotionValue,
+  type TargetAndTransition,
 } from 'framer-motion';
 import { Check, Eye, EyeOff, Heart, Loader2, Star } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -144,6 +145,7 @@ const RAYS = Array.from({ length: 76 }, (_, i) => {
   const r1 = 38 + (i % 3) * 3;
   const r2 = 80 + rnd(i) * 92;
   return {
+    id: `ray-${i}`,
     x1: Math.cos(a) * r1, y1: Math.sin(a) * r1,
     x2: Math.cos(a) * r2, y2: Math.sin(a) * r2,
     o: 0.3 + rnd(i + 99) * 0.6,
@@ -320,9 +322,9 @@ function Art({ kind }: { kind: ArtKey }) {
 function Stars({ n, size = 7 }: { n: number; size?: number }) {
   return (
     <span className="inline-flex gap-px" aria-hidden>
-      {[0, 1, 2, 3, 4].map((i) => (
+      {['one', 'two', 'three', 'four', 'five'].map((star, i) => (
         <Star
-          key={i}
+          key={star}
           size={size}
           strokeWidth={0}
           className={i < n ? 'fill-amber-400 text-amber-400' : 'fill-slate-200 text-slate-200'}
@@ -346,14 +348,24 @@ function Chip({ tone, children }: { tone: Tone; children: ReactNode }) {
 }
 
 function MiniChart() {
-  const bars = [38, 62, 46, 74, 54, 90, 64, 50, 72];
+  const bars = [
+    { id: 'mon', height: 38 },
+    { id: 'tue', height: 62 },
+    { id: 'wed', height: 46 },
+    { id: 'thu', height: 74 },
+    { id: 'fri', height: 54 },
+    { id: 'sat', height: 90 },
+    { id: 'sun', height: 64 },
+    { id: 'next-mon', height: 50 },
+    { id: 'next-tue', height: 72 },
+  ];
   return (
     <div className="flex items-end gap-[2px] h-[20px] my-1.5" aria-hidden>
-      {bars.map((h, i) => (
+      {bars.map(({ id, height }, i) => (
         <span
-          key={i}
+          key={id}
           className="flex-1 rounded-[1px]"
-          style={{ height: `${h}%`, backgroundColor: i === 5 ? '#2874f0' : '#93c5fd' }}
+          style={{ height: `${height}%`, backgroundColor: i === 5 ? '#2874f0' : '#93c5fd' }}
         />
       ))}
     </div>
@@ -880,7 +892,7 @@ export default function Login() {
                 <g key={n.id}>
                   <motion.line
                     x1={CX} y1={CY}
-                    animate={{ x2: tx, y2: ty } as any}
+                    animate={{ x2: tx, y2: ty } as TargetAndTransition}
                     transition={POS_T}
                     stroke="#64748b"
                     strokeOpacity={0.14 + d * 0.2}
@@ -890,7 +902,7 @@ export default function Login() {
                     <motion.line
                       className="flow-line"
                       x1={CX} y1={CY}
-                      animate={{ x2: tx, y2: ty, stroke: charged ? '#22c55e' : '#475569' } as any}
+                      animate={{ x2: tx, y2: ty, stroke: charged ? '#22c55e' : '#475569' } as TargetAndTransition}
                       transition={POS_T}
                       strokeWidth={2}
                       strokeLinecap="round"
@@ -935,8 +947,8 @@ export default function Login() {
                 </mask>
               </defs>
               <g mask="url(#ray-mask)" stroke="#22c55e" strokeWidth="1" strokeLinecap="round">
-                {RAYS.map((r, i) => (
-                  <line key={i} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y2} strokeOpacity={r.o} />
+                {RAYS.map((r) => (
+                  <line key={r.id} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y2} strokeOpacity={r.o} />
                 ))}
               </g>
             </svg>

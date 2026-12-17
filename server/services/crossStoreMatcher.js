@@ -40,6 +40,9 @@ const ACCESSORY_PATTERNS = [
   { label: 'replacement', re: /\breplacement\b/i },
   { label: 'refurbished', re: /\brefurbished\b/i },
   { label: 'renewed', re: /\brenewed\b/i },
+  { label: 'bundle', re: /\bbundles?\b/i },
+  { label: 'combo', re: /\bcombos?\b/i },
+  { label: 'multi-pack', re: /\bpack\s+of\s+\d+\b/i },
 ];
 
 const TIER_TOKENS = new Set([
@@ -211,16 +214,30 @@ function diceSimilarity(setA, setB) {
 function hasModelNumberConflict(srcModel, candModel) {
   const srcDigits = Array.from(srcModel).filter((t) => !/^\d+(?:\.\d+)?(?:gb|tb)$/.test(t));
   const candDigits = Array.from(candModel).filter((t) => !/^\d+(?:\.\d+)?(?:gb|tb)$/.test(t));
-  if (srcDigits.length === 0 || candDigits.length === 0) return false;
+  if (srcDigits.length === 0) return false;
+  if (candDigits.length === 0) return true;
   // Every source alphanumeric model identifier should appear in candidate (and vice versa if pure digits)
   const srcHasMatch = srcDigits.some((t) => candModel.has(t));
   return !srcHasMatch;
 }
 
+function explicitVariantTokens(text) {
+  const value = cleanText(text).toLowerCase();
+  const capacities = new Set();
+  const sizes = new Set();
+  for (const match of value.matchAll(/\b(\d+(?:\.\d+)?)\s*(gb|tb)\b/g)) {
+    capacities.add(`${Number(match[1])}${match[2]}`);
+  }
+  for (const match of value.matchAll(/\b(\d{2,3})\s*(?:inches?\b|in\b|["”])/g)) {
+    sizes.add(`${Number(match[1])}inch`);
+  }
+  return { capacities, sizes };
+}
+
 /**
  * Compute similarity score between a tracked source product and a candidate listing/product.
  */
-export function computeMatchScore(source, candidate) {
+export function computeMatchScore(source, candidate, { skipPriceSanity = false } = {}) {
   const reasons = [];
   const srcTitle = cleanText(source?.title || source?.normalizedName || '');
   const candTitle = cleanText(candidate?.title || candidate?.normalizedName || '');
@@ -243,7 +260,7 @@ export function computeMatchScore(source, candidate) {
   // 2. Price Sanity Guard
   const srcPrice = extractPriceValue(source);
   const candPrice = extractPriceValue(candidate);
-  if (srcPrice !== null && candPrice !== null) {
+  if (!skipPriceSanity && srcPrice !== null && candPrice !== null) {
     if (candPrice < 0.45 * srcPrice || candPrice > 1.85 * srcPrice) {
       return {
         score: 0,
@@ -257,6 +274,23 @@ export function computeMatchScore(source, candidate) {
 
   const srcTokens = tokenizeProduct(srcTitle, source?.brand);
   const candTokens = tokenizeProduct(candTitle, candidate?.brand);
+  const srcVariants = explicitVariantTokens(srcTitle);
+  const candVariants = explicitVariantTokens(candTitle);
+
+  for (const [label, sourceValues, candidateValues] of [
+    ['capacity', srcVariants.capacities, candVariants.capacities],
+    ['display size', srcVariants.sizes, candVariants.sizes],
+  ]) {
+    if (sourceValues.size > 0 && !setsEqual(sourceValues, candidateValues)) {
+      return {
+        score: 0,
+        matched: false,
+        reasons: [
+          `Conflicting ${label} variant (${[...sourceValues].join('/')} vs ${[...candidateValues].join('/') || 'not specified'})`,
+        ],
+      };
+    }
+  }
 
   // 3. Variant Conflict Guard (Storage, RAM, Tier, Brand, Model Number)
   if (srcTokens.storage.size > 0 && candTokens.storage.size > 0) {
@@ -293,8 +327,8 @@ export function computeMatchScore(source, candidate) {
     };
   }
 
-  const srcBrand = cleanText(source?.brand).toLowerCase();
-  const candBrand = cleanText(candidate?.brand).toLowerCase();
+  const srcBrand = cleanText(source?.brand || inferBrandFromTitle(srcTitle)).toLowerCase();
+  const candBrand = cleanText(candidate?.brand || inferBrandFromTitle(candTitle)).toLowerCase();
   if (srcBrand && candBrand && srcBrand !== candBrand) {
     return {
       score: 0,
@@ -673,6 +707,82 @@ export function normalizeStoreName(sourceRaw, canonicalUrl = '') {
   return source || (isAggregatorHost ? 'Online Store' : detected || 'Online Store');
 }
 
+const TRUSTED_INDIAN_RETAILER_HOSTS = [
+  /(^|\.)amazon\.in$/i,
+  /(^|\.)flipkart\.com$/i,
+  /(^|\.)croma\.com$/i,
+  /(^|\.)reliancedigital\.in$/i,
+  /(^|\.)vijaysales\.com$/i,
+  /(^|\.)tatacliq\.com$/i,
+  /(^|\.)jiomart\.com$/i,
+  /(^|\.)poorvika\.com$/i,
+  /(^|\.)sangeethamobiles\.com$/i,
+  /(^|\.)lotuselectronics\.com$/i,
+];
+
+function isTrustedIndianRetailer(listing) {
+  const url = listing?.canonicalUrl || listing?.url || '';
+  if (isExcludedInternationalDomain(url, listing?.store)) return false;
+  if (String(listing?.currency || 'INR').toUpperCase() !== 'INR') return false;
+  try {
+    const parsed = new URL(url);
+    if (TRUSTED_INDIAN_RETAILER_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return true;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      ((host === 'samsung.com' || host.endsWith('.samsung.com')) && /^\/in(?:\/|$)/i.test(parsed.pathname)) ||
+      ((host === 'apple.com' || host.endsWith('.apple.com')) && /^\/in(?:\/|$)/i.test(parsed.pathname))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function median(values) {
+  if (!values.length) return null;
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2
+    ? values[middle]
+    : Math.round((values[middle - 1] + values[middle]) / 2);
+}
+
+function getTrustedAnchorPrice(source, candidates = []) {
+  const sourceListings = Array.isArray(source?.listings) ? source.listings : [];
+  const trustedPrices = [...sourceListings, ...candidates]
+    .filter((listing) => listing?.inStock !== false && isTrustedIndianRetailer(listing))
+    .map(extractPriceValue)
+    .filter((price) => price !== null)
+    .sort((a, b) => a - b);
+
+  if (trustedPrices.length > 0) {
+    // The lower half keeps a high-priced variant or scraper glitch from pulling the anchor up.
+    return median(trustedPrices.slice(0, Math.ceil(trustedPrices.length / 2)));
+  }
+
+  return extractPriceValue(source);
+}
+
+export function filterListingsByAnchorPrice(source, candidates = []) {
+  const anchorPrice = getTrustedAnchorPrice(source, candidates);
+  if (!(anchorPrice > 0)) {
+    return { listings: candidates, filteredOutCount: 0, anchorPrice: null };
+  }
+
+  const minimum = anchorPrice * 0.55;
+  const maximum = anchorPrice * 1.55;
+  const listings = [];
+  let filteredOutCount = 0;
+  for (const listing of candidates) {
+    const price = extractPriceValue(listing);
+    if (price === null || price < minimum || price > maximum) {
+      filteredOutCount += 1;
+    } else {
+      listings.push(listing);
+    }
+  }
+
+  return { listings, filteredOutCount, anchorPrice };
+}
+
 function parseRatingValue(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   const num = Number(raw);
@@ -898,8 +1008,14 @@ const CATEGORY_SEARCH_DEFAULTS = {
   gaming: 'gaming console',
   cameras: 'mirrorless camera',
   accessories: 'usb c fast charger ssd',
+  tablets: 'iPad Air Samsung Galaxy Tab Xiaomi Pad Kindle India',
+  'smart-tvs': 'Sony Bravia LG OLED Samsung 4K Smart TV India',
+  'speakers-audio': 'JBL Bose Marshall Bluetooth speaker soundbar India',
+  appliances: 'LG Split AC Samsung refrigerator IFB washing machine Dyson air purifier',
+  'pc-components': 'AMD Ryzen Intel Core processor RTX GPU motherboard NVMe SSD',
+  'networking-printers': 'TP-Link WiFi 6 router Epson EcoTank HP LaserJet printer',
   fashion: 'Nike Adidas Puma sneakers running shoes Levi jeans',
-  'home-kitchen': 'Philips air fryer LG washing machine Dyson vacuum Prestige induction',
+  'home-kitchen': 'Philips air fryer Prestige induction microwave mixer grinder',
   beauty: 'Minimalist niacinamide sunscreen Philips trimmer Dyson Airwrap Nykaa',
   sports: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey',
   books: 'Atomic Habits Psychology of Money bestseller paperback books India',
@@ -915,6 +1031,12 @@ const CATEGORY_DISPLAY_NAMES = {
   gaming: 'Gaming',
   cameras: 'Cameras',
   accessories: 'Accessories',
+  tablets: 'Tablets',
+  'smart-tvs': 'Smart TVs',
+  'speakers-audio': 'Speakers & Audio',
+  appliances: 'Appliances',
+  'pc-components': 'PC Components',
+  'networking-printers': 'Networking & Printers',
   fashion: 'Fashion',
   'home-kitchen': 'Home & Kitchen',
   beauty: 'Beauty',
@@ -926,8 +1048,11 @@ const CATEGORY_DISPLAY_NAMES = {
 const KNOWN_BRANDS = [
   'Apple', 'Samsung', 'OnePlus', 'Google', 'Xiaomi', 'Redmi', 'Realme', 'Motorola',
   'Nothing', 'iQOO', 'Vivo', 'Oppo', 'Poco', 'Sony', 'Bose', 'Sennheiser', 'JBL',
-  'Marshall', 'boAt', 'Dell', 'HP', 'Lenovo', 'ASUS', 'Acer', 'MSI', 'LG', 'BenQ',
-  'Gigabyte', 'Garmin', 'Amazfit', 'Fitbit', 'Noise', 'Canon', 'Nikon', 'Fujifilm',
+  'Marshall', 'Sonos', 'Harman Kardon', 'boAt', 'Dell', 'HP', 'Lenovo', 'ASUS', 'Acer', 'MSI', 'LG', 'BenQ', 'ViewSonic',
+  'Gigabyte', 'AMD', 'Intel', 'NVIDIA', 'Zotac', 'Sapphire', 'Corsair', 'Kingston', 'Western Digital', 'Seagate', 'WD',
+  'TP-Link', 'Netgear', 'D-Link', 'Epson', 'Brother', 'Zebronics', 'Portronics', 'Ambrane',
+  'TCL', 'Hisense', 'Haier', 'Whirlpool', 'Voltas', 'Daikin', 'Blue Star', 'IFB', 'Bosch',
+  'Garmin', 'Amazfit', 'Fitbit', 'Noise', 'Canon', 'Nikon', 'Fujifilm',
   'GoPro', 'DJI', 'Insta360', 'Nintendo', 'PlayStation', 'Xbox', 'Anker', 'SanDisk',
   'Logitech', 'Razer', 'Keychron', 'Belkin', 'Crucial',
   'Nike', 'Adidas', 'Puma', 'Reebok', 'Skechers', 'Crocs', 'Levi\'s', 'Allen Solly',
@@ -1171,7 +1296,13 @@ export async function findCrossStoreMatches(product, options = {}) {
 
   const query = buildSearchQuery(product);
   if (!query) {
-    return { matches: [], searchedStores: [], warnings: [{ store: 'All', reason: 'Empty search query' }], enrichedImage: '' };
+    return {
+      matches: [],
+      searchedStores: [],
+      warnings: [{ store: 'All', reason: 'Empty search query' }],
+      enrichedImage: '',
+      metadata: { filteredOutCount: 0, anchorPrice: null },
+    };
   }
 
   const existingStores = new Set(
@@ -1217,8 +1348,8 @@ export async function findCrossStoreMatches(product, options = {}) {
     warnings = [...warnings, ...fallback.warnings];
   }
 
-  // Keep highest-scoring matched candidate per store
-  const bestByStore = new Map();
+  const modelMatchedCandidates = [];
+  let filteredOutCount = 0;
   for (const cand of candidates) {
     let canonical;
     try {
@@ -1226,30 +1357,55 @@ export async function findCrossStoreMatches(product, options = {}) {
     } catch {
       continue;
     }
-    if (isExcludedInternationalDomain(canonical, cand.store)) continue;
+    if (isExcludedInternationalDomain(canonical, cand.store)) {
+      filteredOutCount += 1;
+      continue;
+    }
     const normalizedStore = normalizeStoreName(cand.store, canonical);
     const storeKey = normalizedStore.toLowerCase();
     if (!includeExistingStores && existingStores.has(storeKey)) continue;
 
-    const evaluation = computeMatchScore(product, cand);
-    if (!evaluation.matched) continue;
+    const evaluation = computeMatchScore(product, cand, { skipPriceSanity: true });
+    if (!evaluation.matched || extractPriceValue(cand) === null) {
+      filteredOutCount += 1;
+      continue;
+    }
 
-    const existingBest = bestByStore.get(storeKey);
-    if (!existingBest || evaluation.score > existingBest.matchScore || (!existingBest.image && cand.image)) {
-      const nextCand = !existingBest || evaluation.score > existingBest.matchScore ? cand : existingBest;
+    modelMatchedCandidates.push({
+      ...cand,
+      store: normalizedStore,
+      url: canonical,
+      canonicalUrl: canonical,
+      matchScore: evaluation.score,
+    });
+  }
+
+  const priceFiltered = filterListingsByAnchorPrice(product, modelMatchedCandidates);
+  filteredOutCount += priceFiltered.filteredOutCount;
+
+  // Keep the highest-scoring in-band candidate per store.
+  const bestByStore = new Map();
+  for (const candidate of priceFiltered.listings) {
+    const storeKey = candidate.store.toLowerCase();
+    const previous = bestByStore.get(storeKey);
+    if (
+      !previous ||
+      candidate.matchScore > previous.matchScore ||
+      (!previous.image && candidate.image)
+    ) {
       bestByStore.set(storeKey, {
-        store: normalizeStoreName(nextCand.store, canonical),
-        url: canonical === (nextCand.canonicalUrl || nextCand.url) ? canonical : nextCand.url,
-        canonicalUrl: nextCand.canonicalUrl || canonical,
-        affiliateUrl: buildAffiliateUrl(nextCand.canonicalUrl || canonical, nextCand.store),
-        price: nextCand.price,
-        currency: nextCand.currency || 'INR',
-        inStock: nextCand.inStock !== false,
-        seller: nextCand.seller || '',
-        shipping: nextCand.shipping || '',
-        image: nextCand.image || existingBest?.image || '',
-        lastCheckedAt: nextCand.lastCheckedAt || new Date(),
-        matchScore: Math.max(evaluation.score, existingBest?.matchScore || 0),
+        store: candidate.store,
+        url: candidate.url,
+        canonicalUrl: candidate.canonicalUrl,
+        affiliateUrl: buildAffiliateUrl(candidate.canonicalUrl, candidate.store),
+        price: Math.round(Number(candidate.price)),
+        currency: candidate.currency || 'INR',
+        inStock: candidate.inStock !== false,
+        seller: candidate.seller || '',
+        shipping: candidate.shipping || '',
+        image: candidate.image || previous?.image || '',
+        lastCheckedAt: candidate.lastCheckedAt || new Date(),
+        matchScore: Math.max(candidate.matchScore, previous?.matchScore || 0),
       });
     }
   }
@@ -1267,6 +1423,11 @@ export async function findCrossStoreMatches(product, options = {}) {
     matches,
     searchedStores,
     warnings,
+    filteredOutCount,
+    metadata: {
+      filteredOutCount,
+      anchorPrice: priceFiltered.anchorPrice,
+    },
     ...(enrichedImage ? { enrichedImage } : {}),
   };
 }

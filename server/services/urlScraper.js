@@ -457,6 +457,26 @@ export function classifyCategory(title = '', url = '', contextText = '') {
       pattern: /\b(chargers?|adapters?|power\s*banks?|usb[-\s]?c|hdmi|cables?|docks?|hubs?|cases?|covers?|tempered glass|screen guards?|mechanical keyboards?|gaming m(?:ouse|ice)|wireless m(?:ouse|ice)|portable ssds?|external ssds?|pen drives?|styluses)\b/,
     },
     {
+      category: 'Tablets',
+      pattern: /\b(ipads?|tablets?|galaxy tab|xiaomi pad|oneplus pad|lenovo tab|redmi pad|kindles?|e-?readers?|surface pro)\b/,
+    },
+    {
+      category: 'Smart TVs',
+      pattern: /\b(smart\s*tvs?|qled\s*tvs?|oled\s*tvs?|led\s*tvs?|4k\s*tvs?|google\s*tvs?|android\s*tvs?|televisions?|bravia|projectors?)\b/,
+    },
+    {
+      category: 'Speakers & Audio',
+      pattern: /\b(soundbars?|bluetooth speakers?|portable speakers?|party speakers?|home theatres?|subwoofers?|studio monitors?|echo dot|echo pop|alexa speakers?|marshall (?:emberton|acton|stanmore|willen)|jbl (?:flip|charge|boombox|partybox|go))\b/,
+    },
+    {
+      category: 'PC Components',
+      pattern: /\b(ryzen|intel core|processors?|cpus?|motherboards?|ddr[45]\s*ram|desktop ram|nvme|m\.2\s*ssd|internal ssds?|internal hdds?|power supply|smps|pc cabinets?|liquid coolers?|cpu coolers?|geforce|rtx\s*\d+|radeon|graphics cards?)\b/,
+    },
+    {
+      category: 'Networking & Printers',
+      pattern: /\b(wi-?fi\s*routers?|mesh wi-?fi|routers?|modems?|range extenders?|inktank|ecotank|laserjet|printers?|scanners?|webcams?|network switches?|nas drives?)\b/,
+    },
+    {
       category: 'Headphones',
       pattern: /\b(headphones?|earphones?|earbuds?|airpods|neckbands?|tws|headsets?|wh-?1000\w*|wf-?1000\w*|bose quietcomfort)\b/,
     },
@@ -474,15 +494,19 @@ export function classifyCategory(title = '', url = '', contextText = '') {
     },
     {
       category: 'Gaming',
-      pattern: /\b(playstation|ps5|ps4|xbox|nintendo switch|steam deck|graphics cards?|rtx\s*\d+|radeon|gaming consoles?|dualsense|controllers?)\b/,
+      pattern: /\b(playstation|ps5|ps4|xbox|nintendo switch|steam deck|rog ally|gaming consoles?|dualsense|controllers?)\b/,
     },
     {
       category: 'Cameras',
-      pattern: /\b(mirrorless|dslr|cameras?|gopro|insta360|action cams?|camcorders?|dji osmo|lenses?)\b/,
+      pattern: /\b(mirrorless|dslr|cameras?|gopro|insta360|action cams?|camcorders?|dji osmo|drones?|lenses?)\b/,
     },
     {
       category: 'Smartphones',
       pattern: /\b(iphones?|smartphones?|galaxy s\d+|galaxy a\d+|galaxy z|pixel \d+|oneplus \d+|oneplus nord|redmi|realme|poco|iqoo|vivo|oppo|nothing phone|motorola edge|moto g)\b/,
+    },
+    {
+      category: 'Appliances',
+      pattern: /\b(refrigerators?|double door fridge|washing\s*machines?|front load|top load|air\s*conditioners?|split\s*ac|inverter\s*ac|window\s*ac|dishwashers?|vacuum\s*cleaners?|robot\s*vacuums?|water\s*purifiers?|ro\s*purifiers?|air\s*purifiers?|geysers?|water heaters?|ceiling\s*fans?)\b/,
     },
     {
       category: 'Beauty',
@@ -506,7 +530,7 @@ export function classifyCategory(title = '', url = '', contextText = '') {
     },
     {
       category: 'Home & Kitchen',
-      pattern: /\b(refrigerators?|washing\s*machines?|air\s*conditioners?|split\s*ac|inverter\s*ac|microwaves?|otg\s*ovens?|dishwashers?|vacuum\s*cleaners?|robot\s*vacuums?|air\s*fryers?|mixer\s*grinders?|blenders?|juicers?|induction\s*cooktops?|water\s*purifiers?|ro\s*purifiers?|rice\s*cookers?|coffee\s*makers?|pressure\s*cookers?|cookware|non-?stick\s*pans?|mattress(?:es)?|office\s*chairs?|study\s*desks?|recliners?|smart\s*tvs?|qled\s*tvs?|oled\s*tvs?|televisions?|ceiling\s*fans?|air\s*purifiers?)\b/,
+      pattern: /\b(microwaves?|otg\s*ovens?|air\s*fryers?|mixer\s*grinders?|blenders?|juicers?|induction\s*cooktops?|rice\s*cookers?|coffee\s*makers?|pressure\s*cookers?|cookware|non-?stick\s*pans?|mattress(?:es)?|office\s*chairs?|study\s*desks?|recliners?)\b/,
     },
   ];
 

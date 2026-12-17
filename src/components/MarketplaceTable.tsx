@@ -1,16 +1,14 @@
 import { CheckCircle2, ExternalLink, MessageCircle } from 'lucide-react';
 import LogoBadge from './LogoBadge';
 import { getStoreLogo } from '../lib/logos';
-import { isExcludedInternationalStoreUrl } from '../lib/indianStores';
+import { getVerifiedListings } from '../lib/listingFilter';
 import type { StoreListing } from '../types/trackedProduct';
 
 function formatCheckedAt(iso: string | null) {
   if (!iso) return 'Recently';
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 60) return 'Just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return new Date(iso).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' });
+  const checkedAt = new Date(iso);
+  if (!Number.isFinite(checkedAt.getTime())) return 'Recently';
+  return checkedAt.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 interface MarketplaceTableProps {
@@ -26,7 +24,9 @@ export default function MarketplaceTable({
   productTitle = 'This product',
   productUrl,
 }: MarketplaceTableProps) {
-  const sorted = [...(stores || [])].sort((a, b) => a.price - b.price);
+  const sorted = getVerifiedListings(stores || [], bestPrice).sort(
+    (a, b) => Number(a.inStock === false) - Number(b.inStock === false) || a.price - b.price
+  );
 
   if (sorted.length === 0) {
     return (
@@ -36,38 +36,13 @@ export default function MarketplaceTable({
     );
   }
 
-  const verifiedOffers = sorted.filter((offer) => {
-    const url = offer.canonicalUrl || offer.url;
-    if (
-      offer.inStock === false ||
-      !Number.isFinite(Number(offer.price)) ||
-      Number(offer.price) <= 0 ||
-      String(offer.currency || 'INR').toUpperCase() !== 'INR' ||
-      isExcludedInternationalStoreUrl(url, offer.store)
-    ) return false;
-    try {
-      return ['http:', 'https:'].includes(new URL(url).protocol);
-    } catch {
-      return false;
-    }
-  });
-  const lowestInStock = verifiedOffers[0]?.price ??
-    bestPrice ?? sorted.find((s) => s.inStock)?.price ?? sorted[0]?.price ?? 0;
-  const highestListingPrice = Math.max(...sorted.map((offer) => offer.price));
-  const bestOffer = verifiedOffers[0] ||
-    sorted.find((store) => store.inStock && store.price === lowestInStock) || sorted[0];
-  const highestOffer = (verifiedOffers.length ? verifiedOffers : sorted).reduce(
-    (highest, offer) => offer.price > highest.price ? offer : highest,
-    (verifiedOffers.length ? verifiedOffers : sorted)[0]
-  );
-  const bestSavings = Math.max(0, Math.round(highestOffer.price - lowestInStock));
+  const verifiedOffers = sorted.filter((offer) => offer.inStock !== false);
+  const lowestInStock = verifiedOffers[0]?.price ?? 0;
+  const highestListingPrice = verifiedOffers.length
+    ? Math.max(...verifiedOffers.map((offer) => offer.price))
+    : 0;
+  const bestOffer = verifiedOffers[0];
   const comparioUrl = productUrl || (typeof window !== 'undefined' ? window.location.href : '');
-  const shareMessage = [
-    `${productTitle} — best price ${`₹${lowestInStock.toLocaleString('en-IN')}`} at ${bestOffer.store}.`,
-    bestSavings > 0 ? `Save ₹${bestSavings.toLocaleString('en-IN')} vs ${highestOffer.store}.` : '',
-    comparioUrl ? `Compare on Compario: ${comparioUrl}` : 'Compare prices on Compario.',
-  ].filter(Boolean).join(' ');
-  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
 
   return (
     <div className="w-full bg-surface border border-border rounded-2xl overflow-hidden shadow-sm">
@@ -86,13 +61,28 @@ export default function MarketplaceTable({
           </thead>
           <tbody className="divide-y divide-border">
             {sorted.map((offer, idx) => {
-              const isBest = offer.inStock && offer.price === lowestInStock;
-              const savings = Math.max(0, Math.round(highestListingPrice - offer.price));
+              const isBest = offer.inStock !== false && offer.price === lowestInStock;
+              const savings =
+                offer.inStock !== false
+                  ? Math.max(0, Math.round(highestListingPrice - offer.price))
+                  : 0;
               const logo = getStoreLogo(offer.store, offer.url);
               const dealLink = offer.affiliateUrl || offer.url;
+              const shareMessage = [
+                `${productTitle}: ₹${offer.price.toLocaleString('en-IN')} at ${offer.store}.`,
+                offer.inStock === false
+                  ? 'This listing is currently out of stock.'
+                  : isBest
+                    ? 'This is the best verified in-stock price.'
+                    : bestOffer
+                      ? `Best verified price is ₹${lowestInStock.toLocaleString('en-IN')} at ${bestOffer.store}; save ₹${Math.max(0, Math.round(offer.price - lowestInStock)).toLocaleString('en-IN')} there.`
+                      : 'No other in-stock offer is currently verified.',
+                comparioUrl ? `Compare on Compario: ${comparioUrl}` : 'Compare prices on Compario.',
+              ].join(' ');
+              const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareMessage)}`;
               return (
                 <tr
-                  key={offer.id || offer.canonicalUrl || idx}
+                  key={offer.id || offer.canonicalUrl || offer.url || `${offer.store}-${idx}`}
                   className={`hover:bg-background/50 transition-colors ${
                     isBest ? 'bg-emerald-500/[0.04]' : ''
                   }`}

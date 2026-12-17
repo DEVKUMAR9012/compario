@@ -97,12 +97,40 @@ function buildDemoPayload(imageUrl, nowMs = Date.now()) {
   const createdAt = new Date(nowMs - 95 * dayMs);
   const now = new Date(nowMs);
 
-  const priceHistory = PRICE_WAVE_OFFSETS.map(({ daysAgo, price, store }) => ({
-    price,
-    store,
-    inStock: true,
-    recordedAt: new Date(nowMs - daysAgo * dayMs),
-  }));
+  const DEMO_STORES = ['Amazon', 'Flipkart', 'Croma', 'Reliance Digital'];
+  const BASE_OFFSETS = {
+    Amazon: 500,
+    Flipkart: 650,
+    Croma: 1400,
+    'Reliance Digital': 1900,
+  };
+
+  const priceHistory = [];
+  PRICE_WAVE_OFFSETS.forEach(({ daysAgo, price, store }, idx) => {
+    const recordedAt = new Date(nowMs - daysAgo * dayMs);
+    if (daysAgo === 0) {
+      priceHistory.push(
+        { price: 24990, store: 'Amazon', inStock: true, recordedAt },
+        { price: 25499, store: 'Flipkart', inStock: true, recordedAt },
+        { price: 26990, store: 'Croma', inStock: true, recordedAt },
+        { price: 27490, store: 'Reliance Digital', inStock: true, recordedAt }
+      );
+      return;
+    }
+
+    for (const candidateStore of DEMO_STORES) {
+      const storePrice =
+        candidateStore === store
+          ? price
+          : price + BASE_OFFSETS[candidateStore] + ((idx % 3) - 1) * 150;
+      priceHistory.push({
+        price: Math.max(price, Math.round(storePrice / 10) * 10),
+        store: candidateStore,
+        inStock: true,
+        recordedAt,
+      });
+    }
+  });
 
   const dailyPrices = PRICE_WAVE_OFFSETS.map((pt) => pt.price);
   const lowestPrice = Math.min(...dailyPrices);

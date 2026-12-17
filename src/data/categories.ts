@@ -13,6 +13,12 @@ import {
   Dumbbell,
   BookOpen,
   ShoppingBasket,
+  Tablet,
+  Tv,
+  Speaker,
+  Cpu,
+  Router,
+  Refrigerator,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -122,6 +128,48 @@ export const CATEGORIES: Category[] = [
     icon: Cable,
     description: 'GaN fast chargers, portable SSDs, docks, mechanical keyboards & desk gear',
     bannerGradient: 'from-cyan-600 to-blue-700',
+  },
+  {
+    id: 'tablets',
+    name: 'Tablets',
+    icon: Tablet,
+    description: 'iPad Air & Pro, Samsung Galaxy Tab, Xiaomi Pad, Lenovo Tab & Kindle e-readers',
+    bannerGradient: 'from-emerald-600 to-cyan-700',
+  },
+  {
+    id: 'smart-tvs',
+    name: 'Smart TVs',
+    icon: Tv,
+    description: '4K QLED, OLED & Google TVs from Sony Bravia, LG, Samsung, TCL & Xiaomi + projectors',
+    bannerGradient: 'from-slate-800 to-emerald-800',
+  },
+  {
+    id: 'speakers-audio',
+    name: 'Speakers & Audio',
+    icon: Speaker,
+    description: 'Dolby Atmos soundbars, Bluetooth speakers, Marshall, JBL, Bose & smart speakers',
+    bannerGradient: 'from-emerald-700 to-teal-800',
+  },
+  {
+    id: 'appliances',
+    name: 'Appliances',
+    icon: Refrigerator,
+    description: 'Inverter Split ACs, refrigerators, washing machines, RO & HEPA air purifiers',
+    bannerGradient: 'from-sky-700 to-emerald-800',
+  },
+  {
+    id: 'pc-components',
+    name: 'PC Components',
+    icon: Cpu,
+    description: 'AMD Ryzen & Intel CPUs, motherboards, DDR5 RAM, NVMe SSDs, PSUs & cooling gear',
+    bannerGradient: 'from-slate-800 to-slate-950',
+  },
+  {
+    id: 'networking-printers',
+    name: 'Networking & Printers',
+    icon: Router,
+    description: 'Wi-Fi 6/7 routers, mesh systems, EcoTank & laser printers, scanners & webcams',
+    bannerGradient: 'from-teal-700 to-emerald-900',
   },
 ];
 

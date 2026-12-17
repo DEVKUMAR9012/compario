@@ -1,11 +1,13 @@
+import { useId } from 'react';
 import { Link } from 'react-router-dom';
 
 function LogoIcon({ className = '' }: { className?: string }) {
+  const cutoutId = `compario-cutout-${useId().replace(/:/g, '')}`;
   return (
     <svg viewBox="0 0 100 100" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
       <g transform="scale(0.9) translate(5.5, 5.5)">
         <defs>
-          <mask id="compario-cutout">
+          <mask id={cutoutId}>
             <rect x="-20" y="-20" width="140" height="140" fill="white" />
             <path 
               d="M 14.5 77.5 L 45 47 L 58 60 L 83 35" 
@@ -26,7 +28,7 @@ function LogoIcon({ className = '' }: { className?: string }) {
         </defs>
 
         {/* 1. Base Circle (Masked) */}
-        <circle cx="50" cy="50" r="45" fill="currentColor" mask="url(#compario-cutout)" />
+        <circle cx="50" cy="50" r="45" fill="currentColor" mask={`url(#${cutoutId})`} />
 
         {/* 2. Solid Arrow Line */}
         <path 

@@ -27,6 +27,7 @@ const {
   searchLiveShoppingCatalog,
   searchSerperShopping,
 } = await import('../services/crossStoreMatcher.js');
+const { sanitizeDailyBestPriceHistory } = await import('../../src/lib/priceHistoryData.js');
 const productStore = await import('../productStore.js');
 const { createProductsRouter } = await import('../routes/products.js');
 const {
@@ -96,6 +97,70 @@ test('cross-store matching excludes international import domains', async () => {
   });
 
   assert.deepEqual(result.matches.map((listing) => listing.store), ['Flipkart']);
+});
+
+test('cross-store matching filters 3x–4x retailer outliers and reports the count', async () => {
+  const product = {
+    title: 'Apple iPhone 16 (128 GB) Black',
+    brand: 'Apple',
+    currentBestPrice: 66990,
+    listings: [
+      {
+        store: 'Amazon',
+        url: 'https://www.amazon.in/dp/B0IPHONE16',
+        canonicalUrl: 'https://www.amazon.in/dp/B0IPHONE16',
+        price: 66990,
+        currency: 'INR',
+        inStock: true,
+      },
+    ],
+  };
+
+  const result = await findCrossStoreMatches(product, {
+    adaptersOnly: true,
+    adapters: [
+      {
+        store: 'Flipkart',
+        search: async () => [{
+          title: 'Apple iPhone 16 128GB Black',
+          price: 67990,
+          store: 'Flipkart',
+          url: 'https://www.flipkart.com/apple-iphone-16-128gb/p/itm16',
+          canonicalUrl: 'https://www.flipkart.com/apple-iphone-16-128gb/p/itm16',
+        }],
+      },
+      {
+        store: 'Croma',
+        search: async () => [{
+          title: 'Apple iPhone 16 128GB Black',
+          price: 278000,
+          store: 'Croma',
+          url: 'https://www.croma.com/apple-iphone-16-128gb/p/itm16',
+          canonicalUrl: 'https://www.croma.com/apple-iphone-16-128gb/p/itm16',
+        }],
+      },
+    ],
+  });
+
+  assert.deepEqual(result.matches.map((listing) => listing.store), ['Flipkart']);
+  assert.equal(result.filteredOutCount, 1);
+  assert.equal(result.metadata.filteredOutCount, 1);
+  assert.ok(result.metadata.anchorPrice >= 66990 && result.metadata.anchorPrice <= 67990);
+});
+
+test('chart sanitizer keeps only the minimum verified INR price per India day bucket', () => {
+  const { points, filteredOutCount } = sanitizeDailyBestPriceHistory([
+    { store: 'Amazon', price: 66990, inStock: true, recordedAt: '2026-12-16T10:00:00+05:30' },
+    { store: 'Flipkart', price: 67990, inStock: true, recordedAt: '2026-12-16T16:00:00+05:30' },
+    { store: 'Croma', price: 278000, inStock: true, recordedAt: '2026-12-16T17:00:00+05:30' },
+    { store: 'Amazon', price: 65990, inStock: true, recordedAt: '2026-12-17T10:00:00+05:30' },
+  ], { todayTimestamp: new Date('2026-12-17T12:00:00+05:30').getTime() });
+
+  assert.equal(points.length, 2);
+  assert.equal(points[0].price, 66990);
+  assert.equal(points[0].store, 'Amazon');
+  assert.equal(points[1].price, 65990);
+  assert.equal(filteredOutCount, 1);
 });
 
 const AMAZON_SEARCH_HTML = `
@@ -363,6 +428,7 @@ test('Deduplication merges cross-store listings into one TrackedProduct and endp
     ],
     searchedStores: ['Flipkart', 'Croma', 'Reliance Digital'],
     warnings: [],
+    metadata: { filteredOutCount: 2, anchorPrice: 68499 },
   });
 
   const app = express();
@@ -426,6 +492,7 @@ test('Deduplication merges cross-store listings into one TrackedProduct and endp
   assert.equal(compareData.addedListings[0].store, 'Croma');
   assert.equal(compareData.product.listings.length, 3);
   assert.deepEqual(compareData.searchedStores, ['Flipkart', 'Croma', 'Reliance Digital']);
+  assert.deepEqual(compareData.metadata, { filteredOutCount: 2, anchorPrice: 68499 });
 
   // 5. POST /api/products/:idOrSlug/listings -> manual Reliance Digital listing attachment updates best price
   const attachRes = await fetch(`${baseUrl}/api/products/${d1.product.slug}/listings`, {

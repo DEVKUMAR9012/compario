@@ -5,6 +5,7 @@ import * as defaultProductStore from '../productStore.js';
 import {
   computeMatchScore,
   discoverLiveProducts,
+  filterListingsByAnchorPrice,
   findCrossStoreMatches,
   inferBrandFromTitle,
   normalizeStoreName,
@@ -127,7 +128,9 @@ function buildFallbackProductData(body, canonicalUrl) {
 }
 
 function sanitizeIncomingOffers(baseProduct, rawOffers, excludeUrl = '') {
-  if (!Array.isArray(rawOffers) || rawOffers.length === 0) return [];
+  if (!Array.isArray(rawOffers) || rawOffers.length === 0) {
+    return { listings: [], filteredOutCount: 0, anchorPrice: null };
+  }
   const existingUrls = new Set(
     [
       excludeUrl,
@@ -138,6 +141,7 @@ function sanitizeIncomingOffers(baseProduct, rawOffers, excludeUrl = '') {
   );
 
   const sanitized = [];
+  let filteredOutCount = 0;
   for (const offer of rawOffers) {
     const rawOfferUrl = offer?.url || offer?.canonicalUrl;
     const price = parsePrice(offer?.price);
@@ -158,8 +162,11 @@ function sanitizeIncomingOffers(baseProduct, rawOffers, excludeUrl = '') {
         title: offerTitle,
         brand: offer?.brand || baseProduct.brand,
         price,
-      });
-      if (!score.matched) continue;
+      }, { skipPriceSanity: true });
+      if (!score.matched) {
+        filteredOutCount += 1;
+        continue;
+      }
     }
 
     existingUrls.add(canonical);
@@ -178,7 +185,12 @@ function sanitizeIncomingOffers(baseProduct, rawOffers, excludeUrl = '') {
       lastCheckedAt: new Date(),
     });
   }
-  return sanitized;
+  const priceFiltered = filterListingsByAnchorPrice(baseProduct, sanitized);
+  return {
+    listings: priceFiltered.listings,
+    filteredOutCount: filteredOutCount + priceFiltered.filteredOutCount,
+    anchorPrice: priceFiltered.anchorPrice,
+  };
 }
 
 export function createProductsRouter({
@@ -212,14 +224,18 @@ export function createProductsRouter({
         if (isFreshCache(cachedProduct, initialCanonical)) {
           let nextProduct = cachedProduct;
           const extraFromCache = sanitizeIncomingOffers(nextProduct, rawOffers, initialCanonical);
-          if (extraFromCache.length > 0) {
-            nextProduct = await store.mergeListingsIntoProduct(nextProduct.id, extraFromCache, {
+          if (extraFromCache.listings.length > 0) {
+            nextProduct = await store.mergeListingsIntoProduct(nextProduct.id, extraFromCache.listings, {
               incrementTrackCount: false,
             });
           }
           return res.json({
             product: withAffiliateUrls(nextProduct),
             cached: true,
+            metadata: {
+              filteredOutCount: extraFromCache.filteredOutCount,
+              anchorPrice: extraFromCache.anchorPrice,
+            },
           });
         }
       }
@@ -282,20 +298,29 @@ export function createProductsRouter({
 
       const primaryUrl = saved.listings?.[0]?.canonicalUrl || initialCanonical;
       const incomingOffers = sanitizeIncomingOffers(saved, rawOffers, primaryUrl);
-      if (incomingOffers.length > 0) {
-        saved = await store.mergeListingsIntoProduct(saved.id, incomingOffers, {
+      if (incomingOffers.listings.length > 0) {
+        saved = await store.mergeListingsIntoProduct(saved.id, incomingOffers.listings, {
           incrementTrackCount: false,
         });
       }
 
       let compareWarnings;
+      let compareMetadata = {
+        filteredOutCount: incomingOffers.filteredOutCount,
+        anchorPrice: incomingOffers.anchorPrice,
+      };
       if (autoCompare) {
         try {
           const {
             matches = [],
             warnings = [],
             enrichedImage = '',
+            metadata = {},
           } = await matcher(saved, { timeoutMs: 4500 });
+          compareMetadata = {
+            ...metadata,
+            filteredOutCount: incomingOffers.filteredOutCount + Number(metadata.filteredOutCount || 0),
+          };
           if (matches.length > 0 || (!saved.image && enrichedImage)) {
             saved = await store.mergeListingsIntoProduct(saved.id, matches, {
               image: !saved.image ? enrichedImage : '',
@@ -319,6 +344,7 @@ export function createProductsRouter({
         cached: false,
         ...(fallbackUsed ? { fallbackUsed: true } : {}),
         ...(compareWarnings ? { compareWarnings } : {}),
+        metadata: compareMetadata,
       });
     } catch (err) {
       return sendError(res, err, 'Failed to track product URL.');
@@ -646,6 +672,7 @@ export function createProductsRouter({
         searchedStores = [],
         warnings = [],
         enrichedImage = '',
+        metadata = {},
       } = await matcher(existing);
       const existingUrls = new Set(
         (existing.listings || []).flatMap((l) => [l.canonicalUrl, l.url].filter(Boolean))
@@ -676,6 +703,10 @@ export function createProductsRouter({
         addedListings,
         searchedStores,
         warnings,
+        metadata: {
+          ...metadata,
+          filteredOutCount: Number(metadata.filteredOutCount ?? 0),
+        },
       });
     } catch (err) {
       return sendError(res, err, 'Failed to compare prices across stores.');

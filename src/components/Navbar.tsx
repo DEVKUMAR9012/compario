@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Search, Heart, Bell, User, LogOut, ChevronDown } from 'lucide-react';
+import { Search, Heart, Bell, User, LogOut, ChevronDown, LayoutDashboard, Menu, X } from 'lucide-react';
 import { useAuth, type AuthUser } from '../contexts/AuthContext';
 import { looksLikeShoppingUrl, normalizeShoppingUrl } from '../lib/api';
 import { openCommandPalette } from '../lib/commandPalette';
@@ -49,7 +49,14 @@ function UserMenu({
       }
     };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDropdownOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   const handleLogout = async () => {
@@ -60,7 +67,10 @@ function UserMenu({
   return (
     <div className="relative" ref={dropdownRef}>
       <button
+        type="button"
         onClick={() => setDropdownOpen((v) => !v)}
+        aria-expanded={dropdownOpen}
+        aria-haspopup="menu"
         className={
           light
             ? 'flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1.5 pl-1.5 pr-3 text-slate-800 shadow-sm transition-colors hover:border-slate-300'
@@ -102,7 +112,7 @@ function UserMenu({
                   : 'flex items-center gap-3 px-4 py-2.5 text-sm text-text-secondary hover:text-text-primary hover:bg-background transition-colors'
               }
             >
-              <Bell className="w-4 h-4" />
+              <LayoutDashboard className="w-4 h-4" />
               Dashboard
             </Link>
             <Link
@@ -132,6 +142,7 @@ function UserMenu({
           </div>
           <div className={light ? 'border-t border-slate-100 py-1' : 'border-t border-border py-1'}>
             <button
+              type="button"
               onClick={handleLogout}
               className={
                 light
@@ -151,14 +162,13 @@ function UserMenu({
 
 export default function Navbar() {
   const [searchTerm, setSearchTerm] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const { user, loading, logout } = useAuth();
   const isHome = location.pathname === '/';
-  const searchShortcut =
-    typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
-      ? '⌘K'
-      : 'Ctrl K';
+  const isActivePath = (path: string) =>
+    location.pathname === path || location.pathname.startsWith(`${path}/`);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,19 +191,38 @@ export default function Navbar() {
           <div className="flex h-20 items-center justify-between gap-5">
             <Logo />
 
-            <div className="hidden items-center gap-7 text-sm font-medium text-slate-600 md:flex">
+            <div className="hidden items-center gap-7 text-sm font-medium text-slate-600 lg:flex">
               <a href="#features" className="hover:text-slate-950 transition-colors">Features</a>
-              <a href="#categories" className="hover:text-slate-950 transition-colors">Categories</a>
-              <Link to="/compare" className="hover:text-slate-950 transition-colors">Compare</Link>
-              <Link to="/drops" className="hover:text-slate-950 transition-colors">Price Drops</Link>
-              <Link to="/search" className="hover:text-slate-950 transition-colors">Browse</Link>
+              <Link to="/categories" className={`transition-colors ${isActivePath('/categories') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Categories</Link>
+              <Link to="/compare" className={`transition-colors ${isActivePath('/compare') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Compare</Link>
+              <Link to="/food" className={`transition-colors ${isActivePath('/food') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Food</Link>
+              <Link to="/drops" className={`transition-colors ${isActivePath('/drops') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Price Drops</Link>
+              <Link to="/search" className={`transition-colors ${isActivePath('/search') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Browse</Link>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openCommandPalette()}
+                aria-label="Search products"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-700 lg:hidden"
+              >
+                <Search className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((open) => !open)}
+                aria-expanded={mobileMenuOpen}
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-700 lg:hidden"
+              >
+                {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+              </button>
               {user ? (
                 <UserMenu user={user} onLogout={logout} light />
               ) : !loading ? (
                 <button
+                  type="button"
                   onClick={() => navigate('/login')}
                   className="hidden rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 transition-colors hover:bg-white sm:block"
                 >
@@ -205,6 +234,27 @@ export default function Navbar() {
               </Link>
             </div>
           </div>
+          {mobileMenuOpen && (
+            <div className="grid gap-1 border-t border-slate-200 py-3 text-sm font-medium text-slate-700 lg:hidden">
+              {[
+                ['/categories', 'Categories'],
+                ['/compare', 'Compare'],
+                ['/food', 'Food'],
+                ['/drops', 'Price Drops'],
+                ['/search', 'Browse'],
+              ].map(([path, label]) => (
+                <Link
+                  key={path}
+                  to={path}
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-current={isActivePath(path) ? 'page' : undefined}
+                  className={`rounded-lg px-3 py-2.5 transition-colors ${isActivePath(path) ? 'bg-emerald-50 text-emerald-800' : 'hover:bg-slate-50 hover:text-slate-950'}`}
+                >
+                  {label}
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
       </nav>
     );
@@ -236,7 +286,7 @@ export default function Navbar() {
                 title="Open Quick Search Palette (Ctrl+K / Cmd+K)"
                 className="hidden sm:inline-flex items-center text-[10px] font-semibold text-slate-500 hover:text-emerald-700 bg-white border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
               >
-                {searchShortcut}
+                ⌘K
               </button>
               <button
                 type="submit"
@@ -249,23 +299,40 @@ export default function Navbar() {
 
           {/* Navigation Links */}
           <div className="hidden lg:flex items-center gap-6">
-            <Link to="/categories" className="text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">Categories</Link>
-            <Link to="/compare" className="text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">Compare</Link>
-            <Link to="/drops" className="text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">Price Drops</Link>
+            <Link to="/categories" className={`text-sm font-medium transition-colors ${isActivePath('/categories') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Categories</Link>
+            <Link to="/compare" className={`text-sm font-medium transition-colors ${isActivePath('/compare') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Compare</Link>
+            <Link to="/food" className={`text-sm font-medium transition-colors ${isActivePath('/food') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Food</Link>
+            <Link to="/drops" className={`text-sm font-medium transition-colors ${isActivePath('/drops') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Price Drops</Link>
           </div>
 
           {/* Action Icons */}
           <div className="flex items-center gap-2 sm:gap-4 ml-4 lg:ml-8">
+            <button
+              type="button"
+              onClick={() => openCommandPalette()}
+              aria-label="Search products"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border text-text-secondary transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 md:hidden"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((open) => !open)}
+              aria-expanded={mobileMenuOpen}
+              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border text-text-secondary transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 lg:hidden"
+            >
+              {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
             <Link to="/wishlist" className="p-2 text-text-secondary hover:text-primary hover:bg-primary/5 rounded-full transition-colors hidden sm:block" title="Wishlist">
               <Heart className="w-5 h-5" />
             </Link>
             <Link
               to="/alerts"
-              className={`p-2 rounded-full transition-colors ${
-                location.pathname === '/alerts'
-                  ? 'text-emerald-700 bg-emerald-50'
-                  : 'text-text-secondary hover:text-emerald-700 hover:bg-emerald-50'
-              }`}
+              className={`p-2 rounded-full transition-colors ${location.pathname === '/alerts'
+                ? 'text-emerald-700 bg-emerald-50'
+                : 'text-text-secondary hover:text-emerald-700 hover:bg-emerald-50'
+                }`}
               title="Alerts & Notifications"
             >
               <Bell className="w-5 h-5" />
@@ -280,6 +347,7 @@ export default function Navbar() {
             ) : (
               /* Not logged in — navigate to login page */
               <button
+                type="button"
                 id="navbar-signin-btn"
                 onClick={() => navigate('/login')}
                 className="flex items-center gap-2 p-1.5 pr-4 text-text-secondary hover:text-text-primary hover:bg-background rounded-full transition-colors border border-transparent hover:border-border"
@@ -292,6 +360,27 @@ export default function Navbar() {
             )}
           </div>
         </div>
+        {mobileMenuOpen && (
+          <div className="grid gap-1 border-t border-border py-3 text-sm font-medium lg:hidden">
+            {[
+              ['/categories', 'Categories'],
+              ['/compare', 'Compare'],
+              ['/food', 'Food'],
+              ['/drops', 'Price Drops'],
+              ['/search', 'Browse'],
+            ].map(([path, label]) => (
+              <Link
+                key={path}
+                to={path}
+                onClick={() => setMobileMenuOpen(false)}
+                aria-current={isActivePath(path) ? 'page' : undefined}
+                className={`rounded-lg px-3 py-2.5 transition-colors ${isActivePath(path) ? 'bg-emerald-50 text-emerald-800' : 'text-text-secondary hover:bg-background hover:text-text-primary'}`}
+              >
+                {label}
+              </Link>
+            ))}
+          </div>
+        )}
       </div>
     </nav>
   );

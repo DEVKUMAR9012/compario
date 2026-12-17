@@ -61,7 +61,10 @@ export function filterAndPaginateProducts({
   const min = minPrice !== undefined && minPrice !== '' ? Number(minPrice) : null;
   const max = maxPrice !== undefined && maxPrice !== '' ? Number(maxPrice) : null;
 
+  const seenProductIds = new Set<string>();
   const filtered = liveProducts.filter((product) => {
+    if (!product.id || seenProductIds.has(product.id)) return false;
+    seenProductIds.add(product.id);
     if (
       categorySlug &&
       slugifyCategory(product.category) !== categorySlug &&

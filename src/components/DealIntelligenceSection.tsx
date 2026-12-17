@@ -10,6 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { getDailyBestPriceHistory, getPriceHistoryReadiness } from '../lib/priceHistory';
+import { getVerifiedListings } from '../lib/listingFilter';
 import type { BankOffer, StoreListing, TrackedProduct } from '../types/trackedProduct';
 
 interface DealIntelligenceSectionProps {
@@ -71,11 +72,22 @@ export default function DealIntelligenceSection({
 
   const history = product.priceHistory || [];
   const readiness = getPriceHistoryReadiness(history);
-  const dailyPoints = getDailyBestPriceHistory(history);
+  const dailyPoints = getDailyBestPriceHistory(history)
+    .map((pt) => ({
+      price: Math.round(Number(pt.price)),
+      timestamp: new Date(pt.recordedAt).getTime(),
+    }))
+    .filter((pt) => Number.isFinite(pt.timestamp) && pt.price > 0);
 
-  const inStockPrices = (product.listings || [])
-    .filter((l) => l.inStock !== false && Number(l.price) > 0)
-    .map((l) => Math.round(Number(l.price)));
+  const verifiedByStore = new Map<string, number>();
+  for (const listing of getVerifiedListings(product.listings || [], safePrice)) {
+    if (listing.inStock === false) continue;
+    const storeKey = listing.store.trim().toLowerCase();
+    const price = Math.round(Number(listing.price));
+    const previous = verifiedByStore.get(storeKey);
+    if (previous === undefined || price < previous) verifiedByStore.set(storeKey, price);
+  }
+  const inStockPrices = Array.from(verifiedByStore.values());
   const maxStorePrice = inStockPrices.length ? Math.max(...inStockPrices) : 0;
   const crossStoreAvg =
     inStockPrices.length >= 2

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Compario Extension</title>
+    <style>
+      * { box-sizing: border-box; font-family: Inter, system-ui, sans-serif; }
+      body { margin: 0; width: 340px; background: #f8fafc; color: #0f172a; }
+      .header { background: #0f172a; color: #fff; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; }
+      .brand { font-weight: 800; font-size: 15px; letter-spacing: 0.04em; color: #6ee7b7; }
+      .tag { font-size: 11px; color: #cbd5e1; }
+      .content { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+      .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px; }
+      .title { font-size: 12px; font-weight: 700; margin: 0 0 6px; color: #0f172a; }
+      .muted { font-size: 11px; color: #64748b; margin: 0; line-height: 1.45; }
+      .winner { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 9px 10px; font-size: 12px; font-weight: 700; color: #065f46; margin-bottom: 8px; }
+      .cartRow { display: flex; justify-content: space-between; font-size: 12px; padding: 5px 0; border-bottom: 1px solid #f1f5f9; }
+      .cartRow:last-child { border-bottom: none; }
+      .btnRow { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+      .btn { border: none; border-radius: 10px; padding: 9px 10px; font-size: 12px; font-weight: 600; cursor: pointer; text-align: center; text-decoration: none; }
+      .btnPrimary { background: #047857; color: #ffffff; }
+      .btnPrimary:hover { background: #065f46; }
+      .btnOutline { background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; }
+      .btnOutline:hover { background: #f1f5f9; }
+      .envRow { display: flex; gap: 6px; margin-top: 6px; }
+      .envBtn { flex: 1; padding: 6px; border-radius: 8px; font-size: 11px; font-weight: 600; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; }
+      .envBtn.active { background: #047857; color: #fff; border-color: #047857; }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <span class="brand">COMPARIO</span>
+      <span class="tag">Shopping &amp; Food</span>
+    </div>
+    <div class="content">
+      <div class="card">
+        <p class="title">Synced Food Carts (Zomato / Swiggy / Magicpin)</p>
+        <div id="food-summary">
+          <p class="muted">Open any restaurant or cart on Zomato, Swiggy, or Magicpin to auto-sync live dishes and compare totals.</p>
+        </div>
+      </div>
+
+      <div class="btnRow">
+        <button id="open-food" class="btn btnPrimary">Open Food Compare</button>
+        <button id="open-home" class="btn btnOutline">Open Compario</button>
+      </div>
+
+      <button id="clear-carts" class="btn btnOutline" style="display: none;">Clear Saved Food Carts</button>
+
+      <div class="card">
+        <p class="title">Backend Connection Mode</p>
+        <p class="muted">Switch between your live Render + Vercel deployment or local dev server.</p>
+        <div class="envRow">
+          <button id="env-prod" class="envBtn">Live Cloud (Render)</button>
+          <button id="env-local" class="envBtn">Localhost (:5001)</button>
+        </div>
+      </div>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

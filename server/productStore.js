@@ -15,8 +15,24 @@ const PRODUCT_STORE_PATH =
   process.env.PRODUCT_STORE_PATH || path.join(__dirname, 'data', 'compario-store.json');
 
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
+const PRODUCTS_CACHE_TTL_MS = 20 * 1000;
 
 let writeChain = Promise.resolve();
+let productsCache = null;
+let statsCache = null;
+let inFlightProductsLoad = null;
+let inFlightProductsCacheKey = '';
+
+function getProductsCacheKey(mode) {
+  return mode === 'local'
+    ? `local::${process.env.PRODUCT_STORE_PATH || PRODUCT_STORE_PATH}`
+    : 'mongo';
+}
+
+export function invalidateProductsCache() {
+  productsCache = null;
+  statsCache = null;
+}
 
 function createError(message, statusCode = 400) {
   const err = new Error(message);
@@ -675,15 +691,43 @@ export async function findProductByIdOrSlug(idOrSlug) {
 }
 
 export async function getAllTrackedProducts() {
-  if (assertStoreAvailable() === 'mongo') {
-    const docs = await TrackedProduct.find().sort({ updatedAt: -1 }).lean();
-    return docs.map(serializeProduct);
+  const mode = assertStoreAvailable();
+  if (mode !== 'mongo') {
+    const data = await readLocalStore();
+    return [...data.products]
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
+      .map(serializeProduct);
   }
 
-  const data = await readLocalStore();
-  return [...data.products]
-    .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
-    .map(serializeProduct);
+  const cacheKey = getProductsCacheKey(mode);
+  const now = Date.now();
+  if (productsCache && productsCache.key === cacheKey && productsCache.expiresAt > now) {
+    return productsCache.products;
+  }
+  if (inFlightProductsLoad && inFlightProductsCacheKey === cacheKey) {
+    return inFlightProductsLoad;
+  }
+
+  inFlightProductsCacheKey = cacheKey;
+  inFlightProductsLoad = (async () => {
+    const docs = await TrackedProduct.find().lean();
+    const list = docs
+      .sort((a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime())
+      .map(serializeProduct);
+    productsCache = {
+      key: cacheKey,
+      products: list,
+      expiresAt: Date.now() + PRODUCTS_CACHE_TTL_MS,
+    };
+    return list;
+  })();
+
+  try {
+    return await inFlightProductsLoad;
+  } finally {
+    inFlightProductsLoad = null;
+    inFlightProductsCacheKey = '';
+  }
 }
 
 export async function searchProducts({
@@ -935,6 +979,7 @@ export async function upsertProductFromListing(productData) {
         { $set: merged },
         { returnDocument: 'after' }
       ).lean();
+      invalidateProductsCache();
       return serializeProduct(updated);
     }
 
@@ -945,10 +990,11 @@ export async function upsertProductFromListing(productData) {
     }
 
     const created = await TrackedProduct.create({ slug, ...merged });
+    invalidateProductsCache();
     return serializeProduct(created.toObject());
   }
 
-  return withLocalStoreLock((data) => {
+  const savedLocal = await withLocalStoreLock((data) => {
     let existingIdx = -1;
 
     if (productData.productId || productData.id) {
@@ -1010,6 +1056,8 @@ export async function upsertProductFromListing(productData) {
     data.products.push(newProduct);
     return serializeProduct(newProduct);
   });
+  invalidateProductsCache();
+  return savedLocal;
 }
 
 export async function updateProductEnrichment(
@@ -1045,10 +1093,11 @@ export async function updateProductEnrichment(
       },
       { returnDocument: 'after' }
     ).lean();
+    invalidateProductsCache();
     return serializeProduct(updated);
   }
 
-  return withLocalStoreLock((data) => {
+  const updatedLocal = await withLocalStoreLock((data) => {
     const idx = data.products.findIndex((p) => p.id === existing.id);
     if (idx === -1) return existing;
     data.products[idx] = {
@@ -1061,6 +1110,8 @@ export async function updateProductEnrichment(
     };
     return serializeProduct(data.products[idx]);
   });
+  invalidateProductsCache();
+  return updatedLocal;
 }
 
 // ─── PRICE ALERTS ────────────────────────────────────────────────────────────
@@ -1310,12 +1361,28 @@ export async function getUserWishlist(userId) {
 }
 
 export async function getCategoryStats() {
-  const all = await getAllTrackedProducts();
+  const mode = assertStoreAvailable();
+  const cacheKey = getProductsCacheKey(mode);
+  const now = Date.now();
+  if (mode === 'mongo' && statsCache && statsCache.key === cacheKey && statsCache.expiresAt > now) {
+    return statsCache.stats;
+  }
+
+  let sourceProducts;
+  if (mode === 'mongo' && productsCache && productsCache.key === cacheKey && productsCache.expiresAt > now) {
+    sourceProducts = productsCache.products;
+  } else if (mode === 'mongo') {
+    sourceProducts = await TrackedProduct.find({}, 'category brand listings.store').lean();
+  } else {
+    const data = await readLocalStore();
+    sourceProducts = data.products;
+  }
+
   const categoryCounts = {};
   const brandCounts = {};
   const storeSet = new Set();
 
-  for (const p of all) {
+  for (const p of sourceProducts) {
     const catKey = slugify(p.category || 'general') || 'general';
     categoryCounts[catKey] = (categoryCounts[catKey] || 0) + 1;
     if (p.brand) {
@@ -1330,10 +1397,14 @@ export async function getCategoryStats() {
     .sort((a, b) => b[1] - a[1])
     .map(([brand, count]) => ({ brand, count }));
 
-  return {
-    total: all.length,
+  const stats = {
+    total: sourceProducts.length,
     categoryCounts,
     brands,
     stores: Array.from(storeSet).sort(),
   };
+  if (mode === 'mongo') {
+    statsCache = { key: cacheKey, stats, expiresAt: Date.now() + PRODUCTS_CACHE_TTL_MS };
+  }
+  return stats;
 }

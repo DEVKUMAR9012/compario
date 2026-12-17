@@ -42,6 +42,8 @@ interface PaletteRow {
 export default function CommandPalette() {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
+  const focusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -84,9 +86,15 @@ export default function CommandPalette() {
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 20);
-    }
+    if (!isOpen) return;
+    focusTimeoutRef.current = setTimeout(() => {
+      focusTimeoutRef.current = null;
+      inputRef.current?.focus();
+    }, 20);
+    return () => {
+      if (focusTimeoutRef.current !== null) clearTimeout(focusTimeoutRef.current);
+      focusTimeoutRef.current = null;
+    };
   }, [isOpen]);
 
   const isUrlInput = looksLikeShoppingUrl(query);
@@ -121,8 +129,8 @@ export default function CommandPalette() {
       const validListings = (p.listings || []).filter(
         (l) => !isExcludedInternationalStoreUrl(l.canonicalUrl || l.url, l.store)
       );
-      const uniqueStores = Array.from(
-        new Map(
+      const uniqueStores: Array<{ name: string; url?: string }> = Array.from(
+        new Map<string, { name: string; url?: string }>(
           validListings.map((l) => [l.store.toLowerCase(), { name: l.store, url: l.url }])
         ).values()
       ).slice(0, 3);
@@ -197,6 +205,12 @@ export default function CommandPalette() {
 
   const safeActiveIdx = rows.length > 0 ? Math.min(activeIndex, rows.length - 1) : 0;
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const activeRow = rows[safeActiveIdx];
+    if (activeRow) rowRefs.current[activeRow.key]?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, isOpen, rows, safeActiveIdx]);
+
   const closePalette = () => {
     setIsOpen(false);
     setActionError('');
@@ -204,6 +218,7 @@ export default function CommandPalette() {
   };
 
   const handleTrackDirectUrl = async (rawUrl: string) => {
+    if (pendingKey) return;
     const normalized = normalizeShoppingUrl(rawUrl);
     setActionError('');
     setPendingKey('url-direct');
@@ -290,6 +305,7 @@ export default function CommandPalette() {
     }
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (pendingKey) return;
       if (isUrlInput) {
         void handleTrackDirectUrl(query);
         return;
@@ -346,6 +362,7 @@ export default function CommandPalette() {
             </button>
             <button
               type="button"
+              disabled={Boolean(pendingKey)}
               onClick={() => {
                 if (isUrlInput) {
                   void handleTrackDirectUrl(query);
@@ -425,6 +442,7 @@ export default function CommandPalette() {
                     return (
                       <button
                         key={row.key}
+                        ref={(node) => { rowRefs.current[row.key] = node; }}
                         type="button"
                         onMouseEnter={() => setActiveIndex(idx)}
                         onClick={() => handleSelectRow(row)}

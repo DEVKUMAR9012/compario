@@ -50,6 +50,12 @@ const CATEGORY_LIVE_QUERIES: Record<string, string> = {
   gaming: 'PlayStation 5 Nintendo Switch gaming',
   cameras: 'Sony Canon Fujifilm mirrorless camera',
   accessories: 'Anker power bank Samsung T7 SSD fast charger',
+  tablets: 'Apple iPad Air Samsung Galaxy Tab Xiaomi Pad Kindle India',
+  'smart-tvs': 'Sony Bravia LG OLED Samsung 4K Smart TV India',
+  'speakers-audio': 'JBL Bose Marshall Bluetooth speaker soundbar India',
+  appliances: 'LG Split AC Samsung refrigerator IFB washing machine Dyson purifier',
+  'pc-components': 'AMD Ryzen Intel Core RTX GPU motherboard NVMe SSD',
+  'networking-printers': 'TP-Link WiFi 6 router Epson EcoTank HP LaserJet printer',
 };
 
 const ITEMS_PER_PAGE = 20;

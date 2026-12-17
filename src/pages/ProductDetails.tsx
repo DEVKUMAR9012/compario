@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
   Bell,
   TrendingDown,
   ShieldCheck,
@@ -43,16 +44,6 @@ import {
   toggleWishlist,
 } from '../lib/api';
 
-function formatShortObsDate(iso?: string | null) {
-  if (!iso) return 'Today';
-  const ts = new Date(iso).getTime();
-  if (!Number.isFinite(ts)) return 'Recently';
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(ts);
-}
 
 const BANK_CARD_OPTIONS = [
   { value: 'none', label: 'No card discount', bank: '', percentage: 0 },
@@ -131,17 +122,6 @@ function EffectivePriceCalculator({ price }: { price: number }) {
   );
 }
 
-function formatCheckedAgo(iso?: string | null) {
-  if (!iso) return 'Recently';
-  const ts = new Date(iso).getTime();
-  if (!Number.isFinite(ts)) return 'Recently';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return 'Just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return formatShortObsDate(iso);
-}
-
 export default function ProductDetails() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -151,6 +131,8 @@ export default function ProductDetails() {
 
   const [activeImage, setActiveImage] = useState(0);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
+  const [alertSuggestedTarget, setAlertSuggestedTarget] = useState<number | undefined>(undefined);
+  const [showMarketplaceTable, setShowMarketplaceTable] = useState(true);
   const [showAddListing, setShowAddListing] = useState(false);
   const [listingUrl, setListingUrl] = useState('');
   const [lastRefreshedLabel, setLastRefreshedLabel] = useState('');
@@ -355,13 +337,6 @@ export default function ProductDetails() {
     product.listings[0];
   const specEntries = Object.entries(product.specs || {});
 
-  const validHistoryPts = (product.priceHistory || []).filter(
-    (pt) => Number(pt.price) > 0 && pt.recordedAt
-  );
-  const inStockListingPrices = verifiedInStockListings.map((listing) => Number(listing.price));
-  const liveListingsAvg = inStockListingPrices.length
-    ? Math.round(inStockListingPrices.reduce((s, p) => s + p, 0) / inStockListingPrices.length)
-    : 0;
   const bestStoreKey = String(bestOffer?.store || product.currentBestStore).trim().toLowerCase();
   const competingStorePrices = verifiedInStockListings
     .filter((listing) => listing.store.trim().toLowerCase() !== bestStoreKey)
@@ -373,41 +348,7 @@ export default function ProductDetails() {
     product.currentBestPrice > 0 &&
     ((competingStoreAverage > product.currentBestPrice) ||
       (hasRecordedAverage && product.avgPrice90D > product.currentBestPrice));
-  const lowObs = validHistoryPts.reduce<(typeof validHistoryPts)[number] | null>(
-    (min, pt) => (!min || Number(pt.price) < Number(min.price) ? pt : min),
-    null
-  );
-  const highObs = validHistoryPts.reduce<(typeof validHistoryPts)[number] | null>(
-    (max, pt) => (!max || Number(pt.price) > Number(max.price) ? pt : max),
-    null
-  );
-
-  const displayAvgPrice = hasRecordedAverage
-    ? product.avgPrice90D
-    : inStockListingPrices.length >= 2
-      ? liveListingsAvg
-      : product.currentBestPrice;
-  const displayLowPrice =
-    product.lowestPrice > 0
-      ? product.lowestPrice
-      : Number(lowObs?.price || 0) || product.currentBestPrice;
-  const displayHighPrice =
-    product.highestPrice > 0
-      ? product.highestPrice
-      : Math.max(
-          Number(highObs?.price || 0),
-          ...inStockListingPrices,
-          product.currentBestPrice
-        );
-  const lowSavingsPct =
-    displayHighPrice > displayLowPrice
-      ? Math.round(((displayHighPrice - displayLowPrice) / displayHighPrice) * 100)
-      : 0;
-  const isAtLowest = displayLowPrice > 0 && product.currentBestPrice <= displayLowPrice;
   const bestStoreName = product.currentBestStore || bestOffer?.store || 'Online Store';
-  const checkedAgoLabel = formatCheckedAgo(bestOffer?.lastCheckedAt || product.updatedAt);
-  const lowObsDate = formatShortObsDate(lowObs?.recordedAt || bestOffer?.lastCheckedAt || product.createdAt);
-  const highObsDate = formatShortObsDate(highObs?.recordedAt || bestOffer?.lastCheckedAt || product.updatedAt);
 
   const handleAttachListing = (e: React.FormEvent) => {
     e.preventDefault();
@@ -648,6 +589,7 @@ export default function ProductDetails() {
               highestPrice={product.highestPrice}
               avgPrice90D={product.avgPrice90D}
               priceHistory={product.priceHistory}
+              listings={product.listings}
             />
 
             <div className="flex flex-col sm:flex-row gap-3 mb-3">
@@ -666,7 +608,10 @@ export default function ProductDetails() {
               )}
               <button
                 type="button"
-                onClick={() => setIsAlertModalOpen(true)}
+                onClick={() => {
+                  setAlertSuggestedTarget(undefined);
+                  setIsAlertModalOpen(true);
+                }}
                 className="flex-1 bg-emerald-50 text-emerald-700 font-semibold py-3.5 px-6 rounded-xl hover:bg-emerald-100 transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Bell className="w-4 h-4" /> Set Price Alert
@@ -725,113 +670,26 @@ export default function ProductDetails() {
         productName={product.title}
         currentPrice={product.currentBestPrice}
         lowestPrice={product.lowestPrice}
+        initialTargetPrice={alertSuggestedTarget}
       />
 
       {/* Price Intelligence Section */}
       <section className="pt-4">
-        <h2 className="text-2xl font-bold text-text-primary mb-6">Price Intelligence &amp; History</h2>
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div className="lg:col-span-4 space-y-3.5">
-            <div className="grid grid-cols-2 gap-3.5">
-              {/* Current Best */}
-              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
-                  Current Best
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-2xl font-bold text-text-primary">
-                    {formatPrice(product.currentBestPrice)}
-                  </span>
-                  {isAtLowest ? (
-                    <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white">
-                      Lowest Price
-                    </span>
-                  ) : priceDrop > 0 ? (
-                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                      Best Deal
-                    </span>
-                  ) : null}
-                </div>
-                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
-                  {bestStoreName} • Checked {checkedAgoLabel}
-                </p>
-              </div>
-
-              {/* 90-Day / Tracked Average */}
-              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
-                  {historyReadiness.coversNinetyDays || !historyReadiness.hasMultipleDays
-                    ? '90-Day Average'
-                    : 'Tracked Average'}
-                </div>
-                <div className="text-2xl font-bold text-text-primary">
-                  {displayAvgPrice > 0 ? formatPrice(displayAvgPrice) : '—'}
-                </div>
-                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
-                  {historyReadiness.hasMultipleDays
-                    ? 'Typical retail price across stores'
-                    : inStockListingPrices.length >= 2
-                      ? `Live avg across ${inStockListingPrices.length} stores`
-                      : 'Day 1 baseline • checks every 6h'}
-                </p>
-              </div>
-
-              {/* Historical Low */}
-              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
-                  Historical Low
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-2xl font-bold text-text-primary">
-                    {displayLowPrice > 0 ? formatPrice(displayLowPrice) : '—'}
-                  </span>
-                  {lowSavingsPct > 0 && (
-                    <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                      Saved {lowSavingsPct}%
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
-                  {lowObsDate} • {historyReadiness.hasMultipleDays ? 'Lowest recorded' : 'Initial tracking'}
-                </p>
-              </div>
-
-              {/* Historical High */}
-              <div className="bg-surface border border-border rounded-xl p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-text-secondary uppercase tracking-wider mb-1.5">
-                  Historical High
-                </div>
-                <div className="text-2xl font-bold text-text-primary">
-                  {displayHighPrice > 0 ? formatPrice(displayHighPrice) : '—'}
-                </div>
-                <p className="mt-1.5 text-[11px] text-text-secondary truncate">
-                  {highObsDate} • {historyReadiness.hasMultipleDays ? 'Peak recorded' : 'Current peak'}
-                </p>
-              </div>
-            </div>
-
-            <BuyVerdictMeter
-              variant="compact"
-              currentBestPrice={product.currentBestPrice}
-              lowestPrice={product.lowestPrice}
-              highestPrice={product.highestPrice}
-              avgPrice90D={product.avgPrice90D}
-              priceHistory={product.priceHistory}
-            />
-          </div>
-
-          <div className="lg:col-span-8 bg-surface border border-border rounded-2xl p-5 sm:p-6 shadow-sm">
-            <PriceChart
-              priceHistory={product.priceHistory}
-              listings={product.listings}
-              currentBestPrice={product.currentBestPrice}
-              currentBestStore={bestStoreName}
-              lowestPrice={product.lowestPrice}
-              userTargetPrice={userTargetPrice}
-              onSetPriceAlert={() => setIsAlertModalOpen(true)}
-            />
-          </div>
-        </div>
+        <PriceChart
+          productId={product.id}
+          productTitle={product.title}
+          priceHistory={product.priceHistory}
+          listings={product.listings}
+          currentBestPrice={product.currentBestPrice}
+          currentBestStore={bestStoreName}
+          lowestPrice={product.lowestPrice}
+          mrp={product.mrp}
+          userTargetPrice={userTargetPrice}
+          onSetPriceAlert={(suggested) => {
+            setAlertSuggestedTarget(suggested);
+            setIsAlertModalOpen(true);
+          }}
+        />
       </section>
 
       {/* Deal Intelligence & Bank Savings */}
@@ -843,30 +701,74 @@ export default function ProductDetails() {
 
       {/* Marketplace Comparison */}
       <section className="pt-4">
-        <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-2xl font-bold text-text-primary mb-1">Marketplace Comparison</h2>
-            <p className="text-text-secondary text-sm">
-              Comparing {product.listings.length}{' '}
-              {product.listings.length === 1 ? 'store listing' : 'store listings'}
+        <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-xl sm:text-2xl font-bold text-text-primary">Marketplace Comparison</h2>
+              <span className="inline-flex items-center rounded-full bg-slate-100 border border-border px-2.5 py-0.5 text-xs font-semibold text-text-secondary tabular-nums">
+                {product.listings.length} {product.listings.length === 1 ? 'store' : 'stores'}
+              </span>
+            </div>
+            <p className="text-text-secondary text-sm mt-1 truncate">
+              {showMarketplaceTable
+                ? `Comparing ${product.listings.length} ${product.listings.length === 1 ? 'store listing' : 'store listings'}`
+                : `Best price ${formatPrice(product.currentBestPrice)} on ${bestStoreName} · Expand to view all ${product.listings.length} ${product.listings.length === 1 ? 'listing' : 'listings'}`}
             </p>
           </div>
-          <button
+          <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+            <button
               type="button"
               onClick={() => setShowAddListing((s) => !s)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-border bg-surface hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors self-start sm:self-auto cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-border bg-surface hover:border-emerald-300 text-xs font-semibold text-text-primary transition-colors cursor-pointer"
             >
               <Plus className="w-4 h-4 text-emerald-700" />
               <span>Add Store Link</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowMarketplaceTable((prev) => !prev)}
+              aria-expanded={showMarketplaceTable}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-border bg-surface hover:bg-slate-50 text-xs font-semibold text-text-primary transition-colors cursor-pointer"
+            >
+              {showMarketplaceTable ? (
+                <>
+                  <ChevronUp className="w-4 h-4 text-text-secondary" />
+                  <span>Minimize</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-4 h-4 text-emerald-700" />
+                  <span>Expand</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        <MarketplaceTable
-          stores={product.listings}
-          bestPrice={product.currentBestPrice}
-          productTitle={product.title}
-          productUrl={`${typeof window !== 'undefined' ? window.location.origin : ''}/product/${product.slug || product.id}`}
-        />
+        {showMarketplaceTable ? (
+          <MarketplaceTable
+            stores={product.listings}
+            bestPrice={product.currentBestPrice}
+            productTitle={product.title}
+            productUrl={`${typeof window !== 'undefined' ? window.location.origin : ''}/product/${product.slug || product.id}`}
+          />
+        ) : (
+          <div className="bg-surface border border-border rounded-2xl px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm shadow-sm">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+              <span className="font-semibold text-text-primary truncate">
+                Lowest on {bestStoreName}: <span className="tabular-nums text-emerald-700">{formatPrice(product.currentBestPrice)}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowMarketplaceTable(true)}
+              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 self-start sm:self-auto cursor-pointer"
+            >
+              Show all {product.listings.length} store offers →
+            </button>
+          </div>
+        )}
 
         {/* Community / Manual Store Listing Attachment */}
         {showAddListing && (

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -21,6 +21,7 @@ interface PriceAlertModalProps {
   productName: string;
   currentPrice: number;
   lowestPrice?: number;
+  initialTargetPrice?: number;
 }
 
 export default function PriceAlertModal({
@@ -30,6 +31,7 @@ export default function PriceAlertModal({
   productName,
   currentPrice,
   lowestPrice = 0,
+  initialTargetPrice,
 }: PriceAlertModalProps) {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -43,6 +45,19 @@ export default function PriceAlertModal({
   const [notifyEmail, setNotifyEmail] = useState(true);
   const [notifyWhatsApp, setNotifyWhatsApp] = useState(true);
   const [notifyTelegram, setNotifyTelegram] = useState(true);
+  const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCloseTimeout = () => {
+    if (closeTimeoutRef.current !== null) {
+      clearTimeout(closeTimeoutRef.current);
+      closeTimeoutRef.current = null;
+    }
+  };
+
+  const handleClose = () => {
+    clearCloseTimeout();
+    onClose();
+  };
 
   const { data: channels } = useQuery({
     queryKey: ['alert-channels'],
@@ -53,12 +68,34 @@ export default function PriceAlertModal({
 
   useEffect(() => {
     if (isOpen) {
-      setTargetPrice(Math.max(1, Math.round(currentPrice * 0.95)));
+      clearCloseTimeout();
+      setTargetPrice(
+        initialTargetPrice && initialTargetPrice > 0
+          ? Math.round(initialTargetPrice)
+          : Math.max(1, Math.round(currentPrice * 0.95))
+      );
       setSuccess(false);
       setError('');
       setAlreadyBelowTarget(false);
     }
-  }, [isOpen, currentPrice]);
+  }, [isOpen, currentPrice, initialTargetPrice]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      clearCloseTimeout();
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        clearCloseTimeout();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => () => clearCloseTimeout(), []);
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -72,7 +109,9 @@ export default function PriceAlertModal({
       setSuccess(true);
       queryClient.invalidateQueries({ queryKey: ['alerts'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      setTimeout(() => {
+      clearCloseTimeout();
+      closeTimeoutRef.current = setTimeout(() => {
+        closeTimeoutRef.current = null;
         onClose();
       }, 2000);
     },
@@ -83,6 +122,10 @@ export default function PriceAlertModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!notifyEmail && !notifyWhatsApp && !notifyTelegram) {
+      setError('Select at least one alert channel.');
+      return;
+    }
     if (!Number.isFinite(targetPrice) || targetPrice <= 0) {
       setError('Please enter a target price greater than ₹0.');
       return;
@@ -90,6 +133,12 @@ export default function PriceAlertModal({
     setError('');
     mutation.mutate();
   };
+
+  const selectedChannels = [
+    notifyEmail ? 'Email' : '',
+    notifyWhatsApp ? 'WhatsApp' : '',
+    notifyTelegram ? 'Telegram' : '',
+  ].filter(Boolean).join(', ');
 
   const quickTargets = [
     { label: '-5%', price: suggested5Pct },
@@ -108,7 +157,7 @@ export default function PriceAlertModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="absolute inset-0 bg-text-primary/40 backdrop-blur-sm"
-            onClick={onClose}
+            onClick={handleClose}
           />
 
           <motion.div
@@ -121,7 +170,7 @@ export default function PriceAlertModal({
               <h2 className="text-lg font-bold text-text-primary">Set Price Alert</h2>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 className="p-1.5 text-text-secondary hover:text-text-primary hover:bg-background rounded-full transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -138,7 +187,7 @@ export default function PriceAlertModal({
                   </p>
                   <Link
                     to="/login"
-                    onClick={onClose}
+                    onClick={handleClose}
                     className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-emerald-700 text-white font-semibold text-sm hover:bg-emerald-800 transition-colors"
                   >
                     <LogIn className="w-4 h-4" />
@@ -153,8 +202,8 @@ export default function PriceAlertModal({
                   <h3 className="text-lg font-bold text-text-primary mb-1">Alert Active</h3>
                   <p className="text-sm text-text-secondary">
                     {alreadyBelowTarget
-                      ? 'Good news! Current price is already at or below your target.'
-                      : `We'll email ${user.email} when the price drops to ₹${targetPrice.toLocaleString('en-IN')} or lower.`}
+                      ? `Good news! Current price is already at or below your target. Notifications are enabled via ${selectedChannels}.`
+                      : `We'll notify you via ${selectedChannels} when the price drops to ₹${targetPrice.toLocaleString('en-IN')} or lower.`}
                   </p>
                 </div>
               ) : (
@@ -223,7 +272,7 @@ export default function PriceAlertModal({
                       </label>
                       <Link
                         to="/alerts"
-                        onClick={onClose}
+                        onClick={handleClose}
                         className="text-[11px] font-semibold text-emerald-700 hover:underline"
                       >
                         Manage Channels →

@@ -51,6 +51,12 @@ test('excludes international stores even behind Google Shopping links and extrac
   assert.equal(classifyCategory('Yonex Astrox Badminton Racket', 'https://www.decathlon.in/p/1'), 'Sports');
   assert.equal(classifyCategory('Atomic Habits Paperback Book', 'https://www.amazon.in/dp/B02'), 'Books');
   assert.equal(classifyCategory('Nescafe Gold Instant Coffee 200g', 'https://www.bigbasket.com/p/1'), 'Grocery');
+  assert.equal(classifyCategory('Apple iPad Air M2 11 inch WiFi Tablet', 'https://www.amazon.in/dp/B03'), 'Tablets');
+  assert.equal(classifyCategory('Sony Bravia 55 inch 4K Ultra HD Smart TV', 'https://www.flipkart.com/p/4'), 'Smart TVs');
+  assert.equal(classifyCategory('Marshall Emberton II Portable Bluetooth Speaker', 'https://www.amazon.in/dp/B05'), 'Speakers & Audio');
+  assert.equal(classifyCategory('AMD Ryzen 7 7800X3D Desktop Processor', 'https://www.mdcomputers.in/p/6'), 'PC Components');
+  assert.equal(classifyCategory('TP-Link Archer AX55 Wi-Fi 6 Router', 'https://www.amazon.in/dp/B07'), 'Networking & Printers');
+  assert.equal(classifyCategory('LG 1.5 Ton 5 Star Dual Inverter Split AC', 'https://www.croma.com/p/8'), 'Appliances');
 
   assert.equal(
     isExcludedInternationalDomain('https://www.google.com/search?gl=in&udm=28', 'Desertcart.ae'),

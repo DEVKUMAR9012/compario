@@ -18,6 +18,12 @@ import type {
   TrackedProduct,
   WishlistEntry,
 } from '../types/trackedProduct';
+import type {
+  FoodCartCompareResponse,
+  FoodCartInput,
+  NearbyRestaurantsResponse,
+  RestaurantPlatformsResponse,
+} from '../types/food';
 
 const DEFAULT_PROD_API_URL = 'https://compario-gzab.onrender.com/api';
 
@@ -333,5 +339,48 @@ export async function updateAlertPreferences(
 
 export async function sendTestNotification(productId?: string): Promise<TestNotificationResponse> {
   const res = await api.post('/alerts/test', productId ? { productId } : {});
+  return res.data;
+}
+
+export async function fetchNearbyRestaurants(params: {
+  area?: string;
+  query?: string;
+  lat?: number | null;
+  lng?: number | null;
+  limit?: number;
+}): Promise<NearbyRestaurantsResponse> {
+  const res = await api.get('/food/nearby', {
+    params: {
+      ...(params.area ? { area: params.area } : {}),
+      ...(params.query ? { query: params.query } : {}),
+      ...(params.lat !== null && params.lat !== undefined ? { lat: params.lat } : {}),
+      ...(params.lng !== null && params.lng !== undefined ? { lng: params.lng } : {}),
+      ...(params.limit ? { limit: params.limit } : {}),
+    },
+  });
+  return res.data;
+}
+
+export async function fetchRestaurantPlatforms(params: {
+  restaurant: string;
+  area?: string;
+  dish?: string;
+  website?: string;
+}): Promise<RestaurantPlatformsResponse> {
+  const res = await api.get('/food/platforms', {
+    params: {
+      restaurant: params.restaurant,
+      ...(params.area ? { area: params.area } : {}),
+      ...(params.dish ? { dish: params.dish } : {}),
+      ...(params.website ? { website: params.website } : {}),
+    },
+  });
+  return res.data;
+}
+
+export async function compareFoodCartsApi(
+  carts: FoodCartInput[]
+): Promise<FoodCartCompareResponse> {
+  const res = await api.post('/food/compare-carts', { carts });
   return res.data;
 }
