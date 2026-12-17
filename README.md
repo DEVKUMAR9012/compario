@@ -1,26 +1,123 @@
+<div align="center">
+
 # Compario
 
-Compario compares live product listings from Indian retailers, tracks prices over time, and sends price alerts. Product results come from live retailer search or URLs users choose to track; the app does not ship with a sample product catalog.
+### Know the price. Make the smarter choice.
 
-## Live data
+Compare Indian retailer listings, track observed prices, and get notified when a deal reaches your target.
 
-- Live shopping search uses Serper.dev when `SERPER_API_KEY` is set in `server/.env`.
-- Store adapters can also search retailer pages directly when available.
-- A tracked product starts with its first observed prices. Price trends and drops are shown after price checks have recorded observations on multiple days.
-- The price monitor checks tracked listings every six hours by default.
-- `npm run sync:catalog` fetches and saves current results for the configured category searches.
+[![React](https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Express](https://img.shields.io/badge/Express-5-111827?logo=express&logoColor=white)](https://expressjs.com/)
+[![Mongoose](https://img.shields.io/badge/Mongoose-9-880000?logo=mongoose&logoColor=white)](https://mongoosejs.com/)
+
+<br />
+
+<img src="screenshots/home.png" alt="Compario home screen with product search and price tracking features" width="100%" />
+
+</div>
+
+## Compare with confidence
+
+Compario brings product discovery and price tracking into one place. Search for a product or paste a retailer link, compare available offers, then keep an eye on prices as new checks are recorded.
+
+| Find a deal | Follow price changes | Stay in control |
+| --- | --- | --- |
+| Search products and compare available Indian store listings side by side. | View recorded price history, store spreads, and qualifying price drops. | Set price alerts, save products to a wishlist, and manage tracked items from your dashboard. |
+
+Other parts of the app include product side-by-side comparison and food basket comparisons across supported delivery platforms.
+
+## Interface previews
+
+These screenshots show the product interface. Listing names and prices visible in the captures are presentation examples and may not match current retailer offers.
+
+<div align="center">
+  <h3>Price history</h3>
+  <img src="screenshots/price-history.png" alt="Compario price history with best price and store comparison views" width="100%" />
+  <br />
+  <h3>Compare store listings</h3>
+  <img src="screenshots/store-comparison.png" alt="Compario marketplace comparison with prices, savings, availability, and deal links" width="100%" />
+</div>
+
+## How the data works
+
+- Shopping search uses Serper.dev when `SERPER_API_KEY` is configured. Available retailer adapters can also look up store pages directly.
+- Prices shown are observed listings. A new product starts with its first recorded observation; historical trends and price drops need observations across multiple days.
+- The background price monitor checks tracked listings every six hours by default. Configure `PRICE_CHECK_INTERVAL_MINUTES` to change the interval.
+- Local development can use the file-backed store when MongoDB is unavailable. A production deployment should use a working MongoDB connection.
 
 ## Run locally
 
-1. Install dependencies with `npm install`.
-2. Copy `server/.env.example` to `server/.env` and set your MongoDB URI, a private JWT secret, and a Serper API key for live shopping search.
-3. Start the API in one terminal with `npm run server`.
-4. Start the web app in another terminal with `npm run dev`.
+### Requirements
 
-Google sign-in and email delivery need their corresponding credentials in `server/.env`. Local product tracking can use the development file store when MongoDB is unavailable; production requires a working MongoDB connection.
+- Node.js and npm
+- MongoDB for persistent shared storage (offline development can use the JSON fallback)
+- A Serper.dev API key for Google Shopping search (optional for launching the app)
+
+### Setup
+
+```bash
+git clone https://github.com/DEVKUMAR9012/compario.git
+cd compario
+npm ci
+cp server/.env.example server/.env
+```
+
+Open `server/.env` and set `JWT_SECRET` to a private random value. Set `MONGODB_URI` to your local MongoDB or Atlas connection string. Add `SERPER_API_KEY` to enable live shopping search.
+
+Start the API and web app in separate terminals:
+
+```bash
+npm run server
+```
+
+```bash
+npm run dev
+```
+
+The web app uses Vite's local development server; the API listens on port `5001` by default. Set `PORT` or `CLIENT_URL` in `server/.env` if your local setup uses different values.
+
+## Configuration
+
+Copy the example file and keep real credentials in `server/.env`. Never commit that file or expose server secrets in frontend code.
+
+| Variable | Needed for | Notes |
+| --- | --- | --- |
+| `MONGODB_URI` | Persistent product, user, and alert storage | Defaults to local MongoDB at `127.0.0.1:27017/compario`. |
+| `JWT_SECRET` | Signing authentication tokens | Replace the example value with a long, private secret. |
+| `SERPER_API_KEY` | Live shopping and food platform discovery | Get a key from [Serper.dev](https://serper.dev/). |
+| `PORT` | API server | Defaults to `5001`. |
+| `CLIENT_URL` | API CORS allowlist | Defaults to `http://localhost:5173`. |
+| `GOOGLE_CLIENT_ID` | Google sign-in | Optional; configure an OAuth web client. |
+| `EMAIL_SERVICE`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS` | Email delivery | Optional; use provider credentials or an app password. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | Telegram price alerts | Optional; create and configure a Telegram bot. |
+| `WHATSAPP_CLOUD_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` or Twilio/CallMeBot settings | WhatsApp alerts | Optional; configure one supported provider. |
+| `PRICE_CHECK_INTERVAL_MINUTES` | Background price checks | Defaults to `360` minutes (six hours). |
+| `CRON_SECRET` | External price-check scheduler | Optional; protects `POST /api/cron/price-check` via the `x-cron-secret` header. |
+| `SERPAPI_KEY`, affiliate IDs | Optional search fallback and affiliate links | Only needed if you enable those integrations. |
+
+Check the server health response at `http://localhost:5001/api/health`. It reports API status, database connectivity, uptime, the last price-check time, and whether Serper is configured.
 
 ## Useful commands
 
-- `npm run build` — build the web app
-- `npm run lint` — lint project files
-- `npm run sync:catalog` — fetch live category listings and store them for browsing
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start the Vite frontend. |
+| `npm run server` | Start the Express API. |
+| `npm run build` | Build the frontend for production. |
+| `npm run preview` | Preview the production frontend build locally. |
+| `npm run lint` | Run Oxlint across the project. |
+| `npm run sync:catalog` | Fetch and save live results for configured category searches. |
+
+## Production notes
+
+Deploy the frontend and API with the correct public client origin, a production MongoDB connection, and private server-side credentials. The API applies Helmet security headers and exposes `/api/health` for monitoring. Sleeping hosts can use an external scheduler to call `POST /api/cron/price-check` with the configured `x-cron-secret` header.
+
+---
+
+<div align="center">
+
+Built for more informed shopping in India.
+
+</div>
