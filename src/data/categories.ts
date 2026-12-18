@@ -22,13 +22,26 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 
+export type CategoryGroup = 'electronics' | 'lifestyle';
+
 export interface Category {
   id: string;
   name: string;
   icon: LucideIcon;
   description: string;
   bannerGradient: string;
+  group: CategoryGroup;
 }
+
+export const ELECTRONICS_CATEGORY: Category = {
+  id: 'electronics',
+  name: 'Electronics',
+  icon: Cpu,
+  description:
+    'Smartphones, laptops, audio, TVs, gaming, cameras, appliances & PC gear across Indian retailers',
+  bannerGradient: 'from-emerald-600 to-slate-900',
+  group: 'electronics',
+};
 
 export const CATEGORIES: Category[] = [
   {
@@ -37,6 +50,7 @@ export const CATEGORIES: Category[] = [
     icon: Smartphone,
     description: 'Compare latest 5G phones, flagships, foldables & budget champions',
     bannerGradient: 'from-emerald-600 to-emerald-800',
+    group: 'electronics',
   },
   {
     id: 'laptops',
@@ -44,6 +58,7 @@ export const CATEGORIES: Category[] = [
     icon: Laptop,
     description: 'Find best prices for ultrabooks, gaming rigs, MacBooks & creator workstations',
     bannerGradient: 'from-emerald-700 to-slate-900',
+    group: 'electronics',
   },
   {
     id: 'fashion',
@@ -51,6 +66,7 @@ export const CATEGORIES: Category[] = [
     icon: Shirt,
     description: 'Compare sneakers, running shoes, jackets, jeans & apparel across Myntra, Ajio, Amazon & Flipkart',
     bannerGradient: 'from-emerald-600 to-teal-700',
+    group: 'lifestyle',
   },
   {
     id: 'home-kitchen',
@@ -58,6 +74,7 @@ export const CATEGORIES: Category[] = [
     icon: Home,
     description: 'Air fryers, washing machines, ACs, vacuum cleaners, cookware & furniture across Indian retailers',
     bannerGradient: 'from-amber-600 to-orange-700',
+    group: 'lifestyle',
   },
   {
     id: 'beauty',
@@ -65,6 +82,7 @@ export const CATEGORIES: Category[] = [
     icon: Sparkles,
     description: 'Skincare serums, sunscreens, hair care, trimmers & fragrances across Nykaa, Tira, Amazon & Flipkart',
     bannerGradient: 'from-rose-500 to-pink-700',
+    group: 'lifestyle',
   },
   {
     id: 'sports',
@@ -72,6 +90,7 @@ export const CATEGORIES: Category[] = [
     icon: Dumbbell,
     description: 'Badminton rackets, dumbbells, cycles, yoga mats & whey protein across Decathlon, HealthKart & more',
     bannerGradient: 'from-emerald-700 to-slate-800',
+    group: 'lifestyle',
   },
   {
     id: 'books',
@@ -79,6 +98,7 @@ export const CATEGORIES: Category[] = [
     icon: BookOpen,
     description: 'Bestsellers, UPSC/JEE exam guides, self-help books & stationery at the lowest prices',
     bannerGradient: 'from-sky-600 to-indigo-700',
+    group: 'lifestyle',
   },
   {
     id: 'grocery',
@@ -86,6 +106,7 @@ export const CATEGORIES: Category[] = [
     icon: ShoppingBasket,
     description: 'Compare coffee, tea, dry fruits, cooking oils & household staples across BigBasket, JioMart & Amazon',
     bannerGradient: 'from-lime-600 to-emerald-700',
+    group: 'lifestyle',
   },
   {
     id: 'headphones',
@@ -93,6 +114,7 @@ export const CATEGORIES: Category[] = [
     icon: Headphones,
     description: 'Active noise cancelling headphones, audiophile cans & wireless earbuds',
     bannerGradient: 'from-emerald-500 to-emerald-700',
+    group: 'electronics',
   },
   {
     id: 'smartwatches',
@@ -100,6 +122,7 @@ export const CATEGORIES: Category[] = [
     icon: Watch,
     description: 'Smart fitness trackers, rugged GPS watches & everyday wearables',
     bannerGradient: 'from-slate-700 to-slate-900',
+    group: 'electronics',
   },
   {
     id: 'monitors',
@@ -107,6 +130,7 @@ export const CATEGORIES: Category[] = [
     icon: Monitor,
     description: '4K displays, high refresh rate gaming monitors, OLED & ultrawides',
     bannerGradient: 'from-emerald-600 to-teal-600',
+    group: 'electronics',
   },
   {
     id: 'gaming',
@@ -114,6 +138,7 @@ export const CATEGORIES: Category[] = [
     icon: Gamepad2,
     description: 'Next-gen consoles, graphics cards, handhelds, controllers & peripherals',
     bannerGradient: 'from-emerald-700 to-slate-900',
+    group: 'electronics',
   },
   {
     id: 'cameras',
@@ -121,6 +146,7 @@ export const CATEGORIES: Category[] = [
     icon: Camera,
     description: 'Mirrorless cameras, action cams, vlogging cameras, drones & creator gear',
     bannerGradient: 'from-amber-600 to-orange-600',
+    group: 'electronics',
   },
   {
     id: 'accessories',
@@ -128,6 +154,7 @@ export const CATEGORIES: Category[] = [
     icon: Cable,
     description: 'GaN fast chargers, portable SSDs, docks, mechanical keyboards & desk gear',
     bannerGradient: 'from-cyan-600 to-blue-700',
+    group: 'electronics',
   },
   {
     id: 'tablets',
@@ -135,6 +162,7 @@ export const CATEGORIES: Category[] = [
     icon: Tablet,
     description: 'iPad Air & Pro, Samsung Galaxy Tab, Xiaomi Pad, Lenovo Tab & Kindle e-readers',
     bannerGradient: 'from-emerald-600 to-cyan-700',
+    group: 'electronics',
   },
   {
     id: 'smart-tvs',
@@ -142,6 +170,7 @@ export const CATEGORIES: Category[] = [
     icon: Tv,
     description: '4K QLED, OLED & Google TVs from Sony Bravia, LG, Samsung, TCL & Xiaomi + projectors',
     bannerGradient: 'from-slate-800 to-emerald-800',
+    group: 'electronics',
   },
   {
     id: 'speakers-audio',
@@ -149,6 +178,7 @@ export const CATEGORIES: Category[] = [
     icon: Speaker,
     description: 'Dolby Atmos soundbars, Bluetooth speakers, Marshall, JBL, Bose & smart speakers',
     bannerGradient: 'from-emerald-700 to-teal-800',
+    group: 'electronics',
   },
   {
     id: 'appliances',
@@ -156,6 +186,7 @@ export const CATEGORIES: Category[] = [
     icon: Refrigerator,
     description: 'Inverter Split ACs, refrigerators, washing machines, RO & HEPA air purifiers',
     bannerGradient: 'from-sky-700 to-emerald-800',
+    group: 'electronics',
   },
   {
     id: 'pc-components',
@@ -163,6 +194,7 @@ export const CATEGORIES: Category[] = [
     icon: Cpu,
     description: 'AMD Ryzen & Intel CPUs, motherboards, DDR5 RAM, NVMe SSDs, PSUs & cooling gear',
     bannerGradient: 'from-slate-800 to-slate-950',
+    group: 'electronics',
   },
   {
     id: 'networking-printers',
@@ -170,7 +202,14 @@ export const CATEGORIES: Category[] = [
     icon: Router,
     description: 'Wi-Fi 6/7 routers, mesh systems, EcoTank & laser printers, scanners & webcams',
     bannerGradient: 'from-teal-700 to-emerald-900',
+    group: 'electronics',
   },
 ];
 
-export const CATEGORY_MAP = new Map(CATEGORIES.map((c) => [c.id, c]));
+export const ELECTRONICS_CATEGORIES = CATEGORIES.filter((c) => c.group === 'electronics');
+export const OTHER_CATEGORIES = CATEGORIES.filter((c) => c.group === 'lifestyle');
+export const ELECTRONICS_CATEGORY_IDS = new Set(ELECTRONICS_CATEGORIES.map((c) => c.id));
+export const CATEGORY_MAP = new Map([
+  [ELECTRONICS_CATEGORY.id, ELECTRONICS_CATEGORY],
+  ...CATEGORIES.map((c) => [c.id, c] as const),
+]);

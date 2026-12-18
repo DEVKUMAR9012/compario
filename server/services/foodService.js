@@ -4,10 +4,86 @@ import { isSerperConfigured } from './crossStoreMatcher.js';
 const FOOD_CACHE_TTL_MS = 30 * 60 * 1000;
 const placesCache = new Map();
 const platformsCache = new Map();
+const geoCache = new Map();
 
 export function clearFoodCache() {
   placesCache.clear();
   platformsCache.clear();
+  geoCache.clear();
+}
+
+export async function reverseGeocodeCoords(
+  lat,
+  lng,
+  { axiosImpl = axios, timeoutMs = 5000 } = {}
+) {
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return '';
+  if (typeof axiosImpl?.get !== 'function') return '';
+
+  const key = `${latNum.toFixed(3)}::${lngNum.toFixed(3)}`;
+  const cached = getCached(geoCache, key);
+  if (cached !== null) return cached;
+
+  try {
+    const res = await axiosImpl.get('https://nominatim.openstreetmap.org/reverse', {
+      params: { format: 'jsonv2', lat: latNum, lon: lngNum, zoom: 14, addressdetails: 1 },
+      headers: {
+        'User-Agent': 'ComparioApp/1.0 (+https://compario-nine.vercel.app)',
+        'Accept-Language': 'en-IN,en',
+      },
+      timeout: timeoutMs,
+    });
+    const addr = res?.data?.address || {};
+    const locality = normalizeSpace(
+      addr.suburb ||
+      addr.neighbourhood ||
+      addr.city_district ||
+      addr.quarter ||
+      addr.town ||
+      ''
+    );
+    const city = normalizeSpace(addr.city || addr.state_district || addr.state || '');
+    const resolved = [locality, city]
+      .filter(Boolean)
+      .filter((part, idx, arr) => arr.findIndex((p) => p.toLowerCase() === part.toLowerCase()) === idx)
+      .join(', ');
+    if (resolved) {
+      setCached(geoCache, key, resolved);
+      return resolved;
+    }
+  } catch {
+    // Fall through to BigDataCloud backup reverse geocoder when using live HTTP client
+  }
+
+  if (axiosImpl === axios && process.env.NODE_ENV !== 'test') {
+    try {
+      const bdcRes = await axiosImpl.get(
+        'https://api.bigdatacloud.net/data/reverse-geocode-client',
+        {
+          params: { latitude: latNum, longitude: lngNum, localityLanguage: 'en' },
+          timeout: timeoutMs,
+        }
+      );
+      const bdcLocality = normalizeSpace(bdcRes?.data?.locality || '');
+      const bdcCity = normalizeSpace(
+        bdcRes?.data?.city || bdcRes?.data?.principalSubdivision || ''
+      );
+      const resolved = [bdcLocality, bdcCity]
+        .filter(Boolean)
+        .filter((part, idx, arr) => arr.findIndex((p) => p.toLowerCase() === part.toLowerCase()) === idx)
+        .join(', ');
+      if (resolved) {
+        setCached(geoCache, key, resolved);
+        return resolved;
+      }
+    } catch {
+      return '';
+    }
+  }
+
+  return '';
 }
 
 function normalizeSpace(value) {
@@ -165,13 +241,63 @@ export function buildFoodPlatformSearchUrls(restaurant, area = '', dish = '') {
   return {
     Zomato: `https://www.zomato.com/search?q=${encodeURIComponent(qRestaurant)}`,
     Swiggy: `https://www.swiggy.com/search?query=${encodeURIComponent(qMenu || qRestaurant)}`,
-    Magicpin: `https://magicpin.in/india/New-Delhi/All/Search/?query=${encodeURIComponent(qRestaurant)}`,
+    Magicpin: `https://www.magicpin.in/india/All/Search/?query=${encodeURIComponent(qRestaurant)}`,
     EatSure: `https://www.eatsure.com/search?q=${encodeURIComponent(qRestaurant)}`,
   };
 }
 
+async function fetchSerperPlaces(q, ll, { axiosImpl = axios, timeoutMs = 10000 } = {}) {
+  const payload = { q, gl: 'in' };
+  if (ll) payload.ll = ll;
+  const response = await axiosImpl.post('https://google.serper.dev/maps', payload, {
+    headers: {
+      'X-API-Key': process.env.SERPER_API_KEY,
+      'Content-Type': 'application/json',
+    },
+    timeout: timeoutMs,
+  });
+  return Array.isArray(response?.data?.places) ? response.data.places : [];
+}
+
+function mapSerperPlace(
+  p,
+  idx,
+  { hasCoords, latNum, lngNum, areaForUrls, cleanQuery, fallbackKind = 'Restaurant' }
+) {
+  const distKm =
+    hasCoords && p.latitude !== undefined && p.longitude !== undefined
+      ? haversineKm(latNum, lngNum, p.latitude, p.longitude)
+      : null;
+  const safeWebsite = normalizeFoodPlatformUrl(p.website || '');
+  const name = normalizeSpace(p.title);
+  const category = normalizeSpace(p.category || (fallbackKind === 'Hotel' ? 'Hotel' : 'Restaurant'));
+  const venueKind = /\b(hotels?|resort|inn|suites|palace|lodge|lodging|hostel|motel)\b/i.test(
+    `${category} ${name}`
+  )
+    ? 'Hotel'
+    : fallbackKind === 'Hotel' && !/\b(restaurant|cafe|bakery|bistro|bar|dhaba|kitchen)\b/i.test(category)
+      ? 'Hotel'
+      : 'Restaurant';
+  return {
+    id: String(p.cid || `place-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
+    name,
+    address: normalizeSpace(p.address),
+    category,
+    venueKind,
+    rating: typeof p.rating === 'number' ? p.rating : Number(p.rating) || null,
+    ratingCount: typeof p.ratingCount === 'number' ? p.ratingCount : Number(p.ratingCount) || null,
+    priceLevel: normalizeSpace(p.priceLevel || ''),
+    latitude: Number.isFinite(Number(p.latitude)) ? Number(p.latitude) : null,
+    longitude: Number.isFinite(Number(p.longitude)) ? Number(p.longitude) : null,
+    distanceKm: distKm,
+    website: safeWebsite,
+    cid: p.cid ? String(p.cid) : '',
+    platformSearchUrls: buildFoodPlatformSearchUrls(name, areaForUrls, cleanQuery),
+  };
+}
+
 export async function searchNearbyRestaurants(
-  { area = '', query = '', lat = null, lng = null, limit = 15 } = {},
+  { area = '', query = '', lat = null, lng = null, venueType = 'all', limit = 18 } = {},
   { axiosImpl = axios, timeoutMs = 10000 } = {}
 ) {
   if (!isSerperConfigured()) {
@@ -181,8 +307,10 @@ export async function searchNearbyRestaurants(
     throw err;
   }
 
-  const cleanArea = normalizeSpace(area);
+  let cleanArea = normalizeSpace(area);
   const cleanQuery = normalizeSpace(query);
+  const cleanVenueType =
+    venueType === 'hotels' || venueType === 'restaurants' ? venueType : 'all';
   const hasCoords =
     lat !== null &&
     lng !== null &&
@@ -193,54 +321,117 @@ export async function searchNearbyRestaurants(
   const latNum = hasCoords ? Number(lat) : null;
   const lngNum = hasCoords ? Number(lng) : null;
 
-  const baseTerm = cleanQuery ? `${cleanQuery} restaurants` : 'popular restaurants';
-  const searchQuery = cleanArea ? `${baseTerm} in ${cleanArea}` : `${baseTerm} near me India`;
-  const ll = hasCoords ? `@${latNum.toFixed(4)},${lngNum.toFixed(4)},14z` : '';
+  let resolvedArea = cleanArea;
+  if (
+    !cleanArea &&
+    hasCoords &&
+    typeof axiosImpl?.get === 'function' &&
+    !(process.env.NODE_ENV === 'test' && axiosImpl === axios)
+  ) {
+    const reverseArea = await reverseGeocodeCoords(latNum, lngNum, { axiosImpl });
+    if (reverseArea) {
+      cleanArea = reverseArea;
+      resolvedArea = reverseArea;
+    }
+  }
 
-  const cacheKey = `${searchQuery.toLowerCase()}::${ll}`;
+  const locationSuffix = cleanArea ? `in ${cleanArea}` : hasCoords ? '' : 'near me India';
+  const ll = hasCoords ? `@${latNum.toFixed(4)},${lngNum.toFixed(4)},14z` : '';
+  const shouldDualFetchAll = cleanVenueType === 'all' && !cleanQuery;
+
+  const restTerm = cleanQuery
+    ? /\b(hotels?|restaurants?|cafes?)\b/i.test(cleanQuery)
+      ? cleanQuery
+      : `${cleanQuery} restaurants`
+    : 'popular restaurants';
+  const hotelTerm = cleanQuery
+    ? /\bhotels?\b/i.test(cleanQuery)
+      ? cleanQuery
+      : `${cleanQuery} hotel`
+    : 'hotels';
+
+  const primaryQuery = normalizeSpace(
+    cleanVenueType === 'hotels' ? `${hotelTerm} ${locationSuffix}` : `${restTerm} ${locationSuffix}`
+  );
+  const secondaryQuery = shouldDualFetchAll ? normalizeSpace(`${hotelTerm} ${locationSuffix}`) : '';
+  const searchQuery = secondaryQuery ? `${primaryQuery} + ${secondaryQuery}` : primaryQuery;
+
+  const cacheKey = `${searchQuery.toLowerCase()}::${cleanVenueType}::${ll}`;
   const cached = getCached(placesCache, cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
 
-  const payload = { q: searchQuery, gl: 'in' };
-  if (ll) payload.ll = ll;
+  const maxItems = Math.max(1, Math.min(25, Number(limit) || 18));
+  const areaForUrls = resolvedArea || cleanArea;
+  let restaurants = [];
 
-  const response = await axiosImpl.post('https://google.serper.dev/places', payload, {
-    headers: {
-      'X-API-Key': process.env.SERPER_API_KEY,
-      'Content-Type': 'application/json',
-    },
-    timeout: timeoutMs,
-  });
+  if (shouldDualFetchAll) {
+    const [restRes, hotelRes] = await Promise.allSettled([
+      fetchSerperPlaces(primaryQuery, ll, { axiosImpl, timeoutMs }),
+      fetchSerperPlaces(secondaryQuery, ll, { axiosImpl, timeoutMs }),
+    ]);
 
-  const rawPlaces = Array.isArray(response?.data?.places) ? response.data.places : [];
-  const maxItems = Math.max(1, Math.min(25, Number(limit) || 15));
+    if (restRes.status === 'rejected' && hotelRes.status === 'rejected') {
+      throw restRes.reason;
+    }
 
-  const restaurants = rawPlaces
-    .slice(0, maxItems)
-    .map((p, idx) => {
-      const distKm =
-        hasCoords && p.latitude !== undefined && p.longitude !== undefined
-          ? haversineKm(latNum, lngNum, p.latitude, p.longitude)
-          : null;
-      const safeWebsite = normalizeFoodPlatformUrl(p.website || '');
-      return {
-        id: String(p.cid || `place-${idx}-${normalizeSpace(p.title).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
-        name: normalizeSpace(p.title),
-        address: normalizeSpace(p.address),
-        category: normalizeSpace(p.category || 'Restaurant'),
-        rating: typeof p.rating === 'number' ? p.rating : Number(p.rating) || null,
-        ratingCount: typeof p.ratingCount === 'number' ? p.ratingCount : Number(p.ratingCount) || null,
-        priceLevel: normalizeSpace(p.priceLevel || ''),
-        latitude: Number.isFinite(Number(p.latitude)) ? Number(p.latitude) : null,
-        longitude: Number.isFinite(Number(p.longitude)) ? Number(p.longitude) : null,
-        distanceKm: distKm,
-        website: safeWebsite,
-        cid: p.cid ? String(p.cid) : '',
-      };
-    })
-    .filter((r) => Boolean(r.name));
+    const restMapped = (restRes.status === 'fulfilled' ? restRes.value : [])
+      .map((p, idx) =>
+        mapSerperPlace(p, idx, {
+          hasCoords,
+          latNum,
+          lngNum,
+          areaForUrls,
+          cleanQuery,
+          fallbackKind: 'Restaurant',
+        })
+      )
+      .filter((r) => Boolean(r.name));
+
+    const hotelMapped = (hotelRes.status === 'fulfilled' ? hotelRes.value : [])
+      .map((p, idx) =>
+        mapSerperPlace(p, idx + 100, {
+          hasCoords,
+          latNum,
+          lngNum,
+          areaForUrls,
+          cleanQuery,
+          fallbackKind: 'Hotel',
+        })
+      )
+      .filter((r) => Boolean(r.name));
+
+    const seen = new Set();
+    const maxLen = Math.max(restMapped.length, hotelMapped.length);
+    for (let i = 0; i < maxLen && restaurants.length < maxItems; i++) {
+      for (const candidate of [restMapped[i], hotelMapped[i]]) {
+        if (!candidate || restaurants.length >= maxItems) continue;
+        const dedupeKey = candidate.cid ? `cid:${candidate.cid}` : `name:${candidate.name.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        restaurants.push(candidate);
+      }
+    }
+  } else {
+    const rawPlaces = await fetchSerperPlaces(primaryQuery, ll, { axiosImpl, timeoutMs });
+    const seen = new Set();
+    for (let idx = 0; idx < rawPlaces.length && restaurants.length < maxItems; idx++) {
+      const mapped = mapSerperPlace(rawPlaces[idx], idx, {
+        hasCoords,
+        latNum,
+        lngNum,
+        areaForUrls,
+        cleanQuery,
+        fallbackKind: cleanVenueType === 'hotels' ? 'Hotel' : 'Restaurant',
+      });
+      if (!mapped.name) continue;
+      const dedupeKey = mapped.cid ? `cid:${mapped.cid}` : `name:${mapped.name.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      restaurants.push(mapped);
+    }
+  }
 
   if (hasCoords) {
     restaurants.sort((a, b) => {
@@ -254,9 +445,11 @@ export async function searchNearbyRestaurants(
   const out = {
     query: searchQuery,
     area: cleanArea || (hasCoords ? `${latNum.toFixed(3)}, ${lngNum.toFixed(3)}` : 'India'),
+    resolvedArea: resolvedArea || '',
+    venueType: cleanVenueType,
     restaurants,
     cached: false,
-    source: 'serper-places',
+    source: 'serper-maps',
   };
   setCached(placesCache, cacheKey, out);
   return out;
@@ -412,16 +605,198 @@ export async function findRestaurantPlatforms(
     return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
   });
 
+  const verifiedOffers = platforms.filter((p) => p.urlType === 'verified_listing');
+  const costOffers = platforms
+    .filter((p) => typeof p.costForTwo === 'number' && p.costForTwo > 0)
+    .sort((a, b) => a.costForTwo - b.costForTwo);
+  const ratedOffers = platforms
+    .filter((p) => typeof p.rating === 'number' && p.rating > 0)
+    .sort((a, b) => b.rating - a.rating || (b.ratingCount || 0) - (a.ratingCount || 0));
+
+  const cheapestByCost =
+    costOffers.length >= 2
+      ? {
+          platform: costOffers[0].platform,
+          costForTwo: costOffers[0].costForTwo,
+          highestCostForTwo: costOffers[costOffers.length - 1].costForTwo,
+          savingsVsHighest: Math.max(
+            0,
+            costOffers[costOffers.length - 1].costForTwo - costOffers[0].costForTwo
+          ),
+        }
+      : costOffers.length === 1
+        ? {
+            platform: costOffers[0].platform,
+            costForTwo: costOffers[0].costForTwo,
+            highestCostForTwo: costOffers[0].costForTwo,
+            savingsVsHighest: 0,
+          }
+        : null;
+
+  const bestRated = ratedOffers[0]
+    ? {
+        platform: ratedOffers[0].platform,
+        rating: ratedOffers[0].rating,
+        ratingCount: ratedOffers[0].ratingCount,
+      }
+    : null;
+  const hasDirectSite = platforms.some((p) => p.platformKey === 'direct');
+  const snippetDishCount = platforms.reduce((acc, p) => acc + (p.dishMentions?.length || 0), 0);
+
+  let summaryLine = `Compare ${cleanRestaurant} across Zomato, Swiggy, Magicpin & EatSure.`;
+  if (cheapestByCost && cheapestByCost.savingsVsHighest > 0) {
+    summaryLine = `${cheapestByCost.platform} lists lower cost-for-two (₹${cheapestByCost.costForTwo} vs ₹${cheapestByCost.highestCostForTwo} — ~₹${cheapestByCost.savingsVsHighest} cheaper).`;
+  } else if (bestRated) {
+    summaryLine = `${bestRated.platform} holds the highest indexed rating (${bestRated.rating}★)${hasDirectSite ? ' · Direct venue site also available.' : '.'}`;
+  }
+
   const out = {
     restaurant: cleanRestaurant,
     area: cleanArea,
     dish: cleanDish,
     platforms,
+    verdict: {
+      verifiedCount: verifiedOffers.length,
+      cheapestByCost,
+      bestRated,
+      hasDirectSite,
+      snippetDishCount,
+      summaryLine,
+    },
     cached: false,
     source: 'serper-search',
   };
   setCached(platformsCache, cacheKey, out);
   return out;
+}
+
+export async function compareNearbyPlatforms(
+  { restaurants = [], area = '', dish = '', limit = 5 } = {},
+  { axiosImpl = axios, timeoutMs = 10000 } = {}
+) {
+  if (!isSerperConfigured()) {
+    const err = new Error('SERPER_API_KEY is required for live multi-platform comparison.');
+    err.statusCode = 503;
+    err.code = 'SERPER_UNCONFIGURED';
+    throw err;
+  }
+
+  const targets = (Array.isArray(restaurants) ? restaurants : [])
+    .filter((r) => r && normalizeSpace(r.name))
+    .slice(0, Math.max(1, Math.min(5, Number(limit) || 5)));
+
+  if (targets.length === 0) {
+    return {
+      venues: [],
+      overallPlatforms: [],
+      recommendedPlatform: null,
+      checkedCount: 0,
+    };
+  }
+
+  const venues = [];
+  const platformAgg = new Map();
+
+  for (let i = 0; i < targets.length; i += 3) {
+    const chunk = targets.slice(i, i + 3);
+    const settled = await Promise.allSettled(
+      chunk.map(async (item) => {
+        const res = await findRestaurantPlatforms(
+          {
+            restaurant: item.name,
+            area: area || item.address || '',
+            dish,
+            website: item.website || '',
+          },
+          { axiosImpl, timeoutMs }
+        );
+        return { item, res };
+      })
+    );
+
+    for (const outcome of settled) {
+      if (outcome.status !== 'fulfilled') continue;
+      const { item, res } = outcome.value;
+      const byPlat = Object.fromEntries(res.platforms.map((p) => [p.platform, p]));
+      const cheapestPlat = res.verdict?.cheapestByCost?.platform || null;
+
+      venues.push({
+        id: item.id || item.name,
+        name: item.name,
+        venueKind: item.venueKind || 'Restaurant',
+        address: item.address || '',
+        rating: item.rating ?? null,
+        distanceKm: item.distanceKm ?? null,
+        verdict: res.verdict,
+        byPlatform: byPlat,
+        platforms: res.platforms,
+      });
+
+      for (const p of res.platforms) {
+        if (p.platformKey === 'direct') continue;
+        const curr = platformAgg.get(p.platform) || {
+          platform: p.platform,
+          verifiedCount: 0,
+          ratingSum: 0,
+          ratingN: 0,
+          costSum: 0,
+          costN: 0,
+          cheapestWins: 0,
+          dishSnippetCount: 0,
+        };
+        if (p.urlType === 'verified_listing') curr.verifiedCount += 1;
+        if (typeof p.rating === 'number' && p.rating > 0) {
+          curr.ratingSum += p.rating;
+          curr.ratingN += 1;
+        }
+        if (typeof p.costForTwo === 'number' && p.costForTwo > 0) {
+          curr.costSum += p.costForTwo;
+          curr.costN += 1;
+        }
+        if (cheapestPlat === p.platform && res.verdict?.cheapestByCost?.savingsVsHighest > 0) {
+          curr.cheapestWins += 1;
+        }
+        curr.dishSnippetCount += p.dishMentions?.length || 0;
+        platformAgg.set(p.platform, curr);
+      }
+    }
+  }
+
+  const overallPlatforms = Array.from(platformAgg.values())
+    .map((entry) => ({
+      platform: entry.platform,
+      verifiedCount: entry.verifiedCount,
+      totalChecked: venues.length,
+      avgRating: entry.ratingN > 0 ? Math.round((entry.ratingSum / entry.ratingN) * 10) / 10 : null,
+      avgCostForTwo: entry.costN > 0 ? Math.round(entry.costSum / entry.costN) : null,
+      cheapestWins: entry.cheapestWins,
+      dishSnippetCount: entry.dishSnippetCount,
+    }))
+    .sort(
+      (a, b) =>
+        b.cheapestWins - a.cheapestWins ||
+        b.verifiedCount - a.verifiedCount ||
+        (a.avgCostForTwo || 99999) - (b.avgCostForTwo || 99999) ||
+        (b.avgRating || 0) - (a.avgRating || 0)
+    );
+
+  const top = overallPlatforms[0] || null;
+  const recommendedPlatform = top
+    ? {
+        platform: top.platform,
+        reason:
+          top.cheapestWins > 0
+            ? `Cheapest cost-for-two on ${top.cheapestWins} nearby venue${top.cheapestWins === 1 ? '' : 's'} with ${top.verifiedCount}/${top.totalChecked} verified listings.`
+            : `Most indexed nearby listings (${top.verifiedCount}/${top.totalChecked})${top.avgRating ? ` · avg ${top.avgRating}★` : ''}.`,
+      }
+    : null;
+
+  return {
+    venues,
+    overallPlatforms,
+    recommendedPlatform,
+    checkedCount: venues.length,
+  };
 }
 
 const DISH_STOP_WORDS = new Set([

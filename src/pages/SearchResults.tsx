@@ -17,7 +17,13 @@ import LogoBadge from '../components/LogoBadge';
 import ProductCard from '../components/ProductCard';
 import ProductImage from '../components/ProductImage';
 import { getStoreLogo } from '../lib/logos';
-import { CATEGORIES } from '../data/categories';
+import {
+  CATEGORIES,
+  ELECTRONICS_CATEGORIES,
+  ELECTRONICS_CATEGORY,
+  ELECTRONICS_CATEGORY_IDS,
+  OTHER_CATEGORIES,
+} from '../data/categories';
 import { useAuth } from '../contexts/AuthContext';
 import {
   filterAndPaginateProducts,
@@ -36,6 +42,7 @@ import {
 import type { LiveSearchResult } from '../types/trackedProduct';
 
 const CATEGORY_LIVE_QUERIES: Record<string, string> = {
+  electronics: 'iPhone 15 Samsung Galaxy MacBook Sony headphones LG Smart TV',
   smartphones: 'iPhone 15 Samsung Galaxy S24 OnePlus 5G',
   laptops: 'MacBook Air HP Pavilion ASUS Vivobook laptop',
   fashion: 'Nike Adidas Puma sneakers running shoes Levi jeans',
@@ -554,8 +561,17 @@ export default function SearchResults() {
     setVisibleCount(ITEMS_PER_PAGE);
   };
 
-  const currentCategoryObj = CATEGORIES.find((c) => c.id === categoryParam);
+  const currentCategoryObj =
+    categoryParam === 'electronics'
+      ? ELECTRONICS_CATEGORY
+      : CATEGORIES.find((c) => c.id === categoryParam);
   const categoryCounts = catalogStats.categoryCounts;
+  const electronicsCount = ELECTRONICS_CATEGORIES.reduce(
+    (sum, cat) => sum + (categoryCounts[cat.id] || 0),
+    0
+  );
+  const isElectronicsScope =
+    categoryParam === 'electronics' || ELECTRONICS_CATEGORY_IDS.has(categoryParam);
   const scrollCategories = (direction: -1 | 1) => {
     categoryScrollerRef.current?.scrollBy({ left: direction * 240, behavior: 'smooth' });
   };
@@ -563,52 +579,99 @@ export default function SearchResults() {
   return (
     <div className="flex flex-col pb-20">
       {/* Category Navigation Pills */}
-      <div className="relative mb-6">
-        <div ref={categoryScrollerRef} className="flex items-center gap-2 overflow-x-auto pb-4 scrollbar-none">
-          <button
-            onClick={() => handleCategorySelect('all')}
-            className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${categoryParam === 'all'
-              ? 'bg-emerald-700 text-white shadow-sm'
-              : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
-              }`}
-          >
-            All Categories ({catalogStats.total})
-          </button>
-          {CATEGORIES.map((cat) => (
+      <div className="relative mb-6 space-y-2.5">
+        <div className="relative">
+          <div ref={categoryScrollerRef} className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
             <button
-              key={cat.id}
-              onClick={() => handleCategorySelect(cat.id)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${categoryParam === cat.id
+              onClick={() => handleCategorySelect('all')}
+              className={`px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${categoryParam === 'all'
                 ? 'bg-emerald-700 text-white shadow-sm'
                 : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
                 }`}
             >
-              <cat.icon className="w-4 h-4" />
+              All Categories ({catalogStats.total})
+            </button>
+            <button
+              onClick={() => handleCategorySelect('electronics')}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${isElectronicsScope
+                ? 'bg-emerald-700 text-white shadow-sm'
+                : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
+                }`}
+            >
+              <ELECTRONICS_CATEGORY.icon className="w-4 h-4" />
               <span>
-                {cat.name} ({categoryCounts[cat.id] || 0})
+                Electronics ({electronicsCount})
               </span>
             </button>
-          ))}
+            {OTHER_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                onClick={() => handleCategorySelect(cat.id)}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap transition-all cursor-pointer ${categoryParam === cat.id
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'bg-surface border border-border text-text-secondary hover:text-text-primary hover:border-emerald-300'
+                  }`}
+              >
+                <cat.icon className="w-4 h-4" />
+                <span>
+                  {cat.name} ({categoryCounts[cat.id] || 0})
+                </span>
+              </button>
+            ))}
+          </div>
+          {canScrollCategoriesLeft && (
+            <button
+              type="button"
+              aria-label="Scroll categories left"
+              onClick={() => scrollCategories(-1)}
+              className="absolute left-0 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-white/95 text-slate-700 shadow-sm transition-colors hover:text-emerald-700"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          )}
+          {canScrollCategoriesRight && (
+            <button
+              type="button"
+              aria-label="Scroll categories right"
+              onClick={() => scrollCategories(1)}
+              className="absolute right-0 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-white/95 text-slate-700 shadow-sm transition-colors hover:text-emerald-700"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          )}
         </div>
-        {canScrollCategoriesLeft && (
-          <button
-            type="button"
-            aria-label="Scroll categories left"
-            onClick={() => scrollCategories(-1)}
-            className="absolute left-0 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-white/95 text-slate-700 shadow-sm transition-colors hover:text-emerald-700"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-        )}
-        {canScrollCategoriesRight && (
-          <button
-            type="button"
-            aria-label="Scroll categories right"
-            onClick={() => scrollCategories(1)}
-            className="absolute right-0 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-white/95 text-slate-700 shadow-sm transition-colors hover:text-emerald-700"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </button>
+
+        {isElectronicsScope && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-2.5">
+            <button
+              type="button"
+              onClick={() => handleCategorySelect('electronics')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                categoryParam === 'electronics'
+                  ? 'bg-emerald-700 text-white shadow-sm'
+                  : 'bg-white border border-emerald-200 text-emerald-900 hover:bg-emerald-100'
+              }`}
+            >
+              All Electronics ({electronicsCount})
+            </button>
+            {ELECTRONICS_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => handleCategorySelect(cat.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  categoryParam === cat.id
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:border-emerald-300 hover:text-emerald-800'
+                }`}
+              >
+                <cat.icon className="h-3.5 w-3.5" />
+                <span>
+                  {cat.name} ({categoryCounts[cat.id] || 0})
+                </span>
+              </button>
+            ))}
+          </div>
         )}
       </div>
 

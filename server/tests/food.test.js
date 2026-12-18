@@ -12,12 +12,14 @@ process.env.SERPER_API_KEY = 'test-serper-key';
 const {
   clearFoodCache,
   compareFoodCarts,
+  compareNearbyPlatforms,
   dishSimilarity,
   findRestaurantPlatforms,
   haversineKm,
   normalizeFoodPlatformUrl,
   parseCostForTwo,
   parseDishPriceMentions,
+  reverseGeocodeCoords,
   searchNearbyRestaurants,
 } = await import('../services/foodService.js');
 
@@ -73,7 +75,7 @@ test('searchNearbyRestaurants and findRestaurantPlatforms cache results and pres
   const mockAxios = {
     async post(url) {
       calls += 1;
-      if (url.endsWith('/places')) {
+      if (url.endsWith('/maps')) {
         return {
           data: {
             places: [
@@ -165,6 +167,10 @@ test('searchNearbyRestaurants and findRestaurantPlatforms cache results and pres
   assert.equal(swiggy.costForTwo, 1000);
   assert.equal(magicpin.urlType, 'search_fallback');
   assert.ok(!magicpin.url.includes('google.com/goto'));
+  assert.ok(!magicpin.url.includes('New-Delhi'));
+  assert.equal(plat1.verdict?.cheapestByCost?.platform, 'Swiggy');
+  assert.equal(plat1.verdict?.cheapestByCost?.savingsVsHighest, 200);
+  assert.equal(plat1.verdict?.bestRated?.platform, 'Swiggy');
 
   const plat2 = await findRestaurantPlatforms(
     { restaurant: 'Biryani Blues', area: 'Connaught Place', dish: 'Biryani' },
@@ -172,6 +178,121 @@ test('searchNearbyRestaurants and findRestaurantPlatforms cache results and pres
   );
   assert.equal(plat2.cached, true);
   assert.equal(calls, 2);
+
+  // Batch compare-nearby scoreboard across nearby restaurants & hotels
+  const mockAxiosWithGeo = {
+    async get() {
+      return {
+        data: {
+          address: { suburb: 'Sector 18', city: 'Noida' },
+        },
+      };
+    },
+    post: mockAxios.post,
+  };
+  const resolved = await reverseGeocodeCoords(28.57, 77.32, { axiosImpl: mockAxiosWithGeo });
+  assert.equal(resolved, 'Sector 18, Noida');
+
+  const hotelPlacesMock = {
+    get: mockAxiosWithGeo.get,
+    async post(url) {
+      if (url.endsWith('/maps')) {
+        return {
+          data: {
+            places: [
+              {
+                title: 'Radisson Blu Hotel Restaurant',
+                address: 'Sector 18, Noida',
+                category: 'Hotel restaurant',
+                rating: 4.5,
+                latitude: 28.571,
+                longitude: 77.321,
+                cid: 'hotel-1',
+              },
+            ],
+          },
+        };
+      }
+      return mockAxios.post(url);
+    },
+  };
+  const hotelSearch = await searchNearbyRestaurants(
+    { lat: 28.57, lng: 77.32, venueType: 'hotels' },
+    { axiosImpl: hotelPlacesMock }
+  );
+  assert.equal(hotelSearch.resolvedArea, 'Sector 18, Noida');
+  assert.equal(hotelSearch.restaurants[0].venueKind, 'Hotel');
+
+  const batchSummary = await compareNearbyPlatforms(
+    { restaurants: [nearby1.restaurants[1], hotelSearch.restaurants[0]], area: 'Connaught Place', limit: 2 },
+    { axiosImpl: mockAxios }
+  );
+  assert.equal(batchSummary.checkedCount, 2);
+  assert.equal(batchSummary.recommendedPlatform?.platform, 'Swiggy');
+});
+
+test('searchNearbyRestaurants merges restaurants and hotels without compound "and" query when venueType is all and query is empty', async () => {
+  const originalKey = process.env.SERPER_API_KEY;
+  process.env.SERPER_API_KEY = 'test-serper-key';
+  const queriesSent = [];
+
+  try {
+    const dualMockAxios = {
+      async get() {
+        return { data: { address: { suburb: 'Bandra West', city: 'Mumbai' } } };
+      },
+      async post(url, body) {
+        assert.ok(url.endsWith('/maps'));
+        queriesSent.push(body.q);
+        assert.equal(/\band\b/i.test(body.q), false);
+        if (body.q.startsWith('hotels ')) {
+          return {
+            data: {
+              places: [
+                {
+                  title: 'Taj Lands End',
+                  address: 'Bandra West, Mumbai',
+                  category: '5-star hotel',
+                  rating: 4.7,
+                  latitude: 19.044,
+                  longitude: 72.819,
+                  cid: 'hotel-taj-1',
+                },
+              ],
+            },
+          };
+        }
+        return {
+          data: {
+            places: [
+              {
+                title: 'Pali Village Cafe',
+                address: 'Bandra West, Mumbai',
+                category: 'Cafe',
+                rating: 4.5,
+                latitude: 19.062,
+                longitude: 72.828,
+                cid: 'rest-pali-1',
+              },
+            ],
+          },
+        };
+      },
+    };
+
+    const res = await searchNearbyRestaurants(
+      { lat: 19.06, lng: 72.83, venueType: 'all', limit: 10 },
+      { axiosImpl: dualMockAxios }
+    );
+    assert.equal(queriesSent.length, 2);
+    assert.equal(res.resolvedArea, 'Bandra West, Mumbai');
+    assert.equal(res.restaurants.length, 2);
+    assert.ok(res.restaurants.some((r) => r.venueKind === 'Restaurant' && r.name === 'Pali Village Cafe'));
+    assert.ok(res.restaurants.some((r) => r.venueKind === 'Hotel' && r.name === 'Taj Lands End'));
+  } finally {
+    if (originalKey === undefined) delete process.env.SERPER_API_KEY;
+    else process.env.SERPER_API_KEY = originalKey;
+  }
 });
 
 test('compareFoodCarts aligns fuzzy dish names and computes exact rupee savings across Zomato & Swiggy', () => {
@@ -265,6 +386,13 @@ test('/api/food endpoints handle nearby, platforms, compare-carts, and missing q
     const cmpJson = await okCompare.json();
     assert.equal(cmpJson.cheapest.platform, 'Swiggy');
     assert.equal(cmpJson.savings, 40);
+
+    const badCompareNearby = await fetch(`${baseUrl}/api/food/compare-nearby`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ restaurants: [] }),
+    });
+    assert.equal(badCompareNearby.status, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

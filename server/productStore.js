@@ -562,11 +562,32 @@ function mergeProductState(existing, productData, incomingListings, now) {
   };
 }
 
+const ELECTRONICS_CATEGORY_SLUGS = new Set([
+  'smartphones',
+  'laptops',
+  'headphones',
+  'smartwatches',
+  'monitors',
+  'gaming',
+  'cameras',
+  'accessories',
+  'tablets',
+  'smart-tvs',
+  'speakers-audio',
+  'appliances',
+  'pc-components',
+  'networking-printers',
+]);
+
 function matchesFilters(product, { query, category, brand, store, minPrice, maxPrice, onlyDrops }) {
   if (category && category.toLowerCase() !== 'all') {
     const reqSlug = slugify(category);
     const prodSlug = slugify(product.category || '');
-    if (prodSlug !== reqSlug && product.category.toLowerCase() !== category.toLowerCase()) {
+    if (reqSlug === 'electronics') {
+      if (prodSlug !== 'electronics' && !ELECTRONICS_CATEGORY_SLUGS.has(prodSlug)) {
+        return false;
+      }
+    } else if (prodSlug !== reqSlug && product.category.toLowerCase() !== category.toLowerCase()) {
       return false;
     }
   }

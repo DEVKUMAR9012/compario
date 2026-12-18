@@ -1,4 +1,5 @@
 import type { CatalogStats, TrackedProduct } from '../types/trackedProduct';
+import { ELECTRONICS_CATEGORY_IDS } from '../data/categories';
 import { getDailyBestPriceHistory } from './priceHistory';
 
 function normalizeTitleKey(value: string): string {
@@ -65,7 +66,12 @@ export function filterAndPaginateProducts({
   const filtered = liveProducts.filter((product) => {
     if (!product.id || seenProductIds.has(product.id)) return false;
     seenProductIds.add(product.id);
-    if (
+    if (categorySlug === 'electronics') {
+      const prodSlug = slugifyCategory(product.category);
+      if (prodSlug !== 'electronics' && !ELECTRONICS_CATEGORY_IDS.has(prodSlug)) {
+        return false;
+      }
+    } else if (
       categorySlug &&
       slugifyCategory(product.category) !== categorySlug &&
       product.category.toLowerCase() !== categoryKey

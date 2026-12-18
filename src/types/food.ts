@@ -3,6 +3,7 @@ export interface NearbyRestaurant {
   name: string;
   address: string;
   category: string;
+  venueKind?: 'Hotel' | 'Restaurant';
   rating: number | null;
   ratingCount: number | null;
   priceLevel: string;
@@ -11,11 +12,16 @@ export interface NearbyRestaurant {
   distanceKm: number | null;
   website: string;
   cid: string;
+  platformSearchUrls?: Record<string, string>;
 }
+
+export type FoodVenueType = 'all' | 'restaurants' | 'hotels';
 
 export interface NearbyRestaurantsResponse {
   query: string;
   area: string;
+  resolvedArea?: string;
+  venueType?: FoodVenueType;
   restaurants: NearbyRestaurant[];
   cached: boolean;
   source: string;
@@ -40,11 +46,30 @@ export interface FoodPlatformOffer {
   dishMentions: DishSnippetMention[];
 }
 
+export interface RestaurantPlatformVerdict {
+  verifiedCount: number;
+  cheapestByCost: {
+    platform: string;
+    costForTwo: number;
+    highestCostForTwo: number;
+    savingsVsHighest: number;
+  } | null;
+  bestRated: {
+    platform: string;
+    rating: number;
+    ratingCount: number | null;
+  } | null;
+  hasDirectSite: boolean;
+  snippetDishCount: number;
+  summaryLine: string;
+}
+
 export interface RestaurantPlatformsResponse {
   restaurant: string;
   area: string;
   dish: string;
   platforms: FoodPlatformOffer[];
+  verdict?: RestaurantPlatformVerdict;
   cached: boolean;
   source: string;
 }
@@ -126,4 +151,36 @@ export interface FoodCartCompareResponse {
   savings: number;
   savingsPercent: number;
   dishMatches: DishMatchRow[];
+}
+
+export interface PlatformAggregateStats {
+  platform: string;
+  verifiedCount: number;
+  totalChecked: number;
+  avgRating: number | null;
+  avgCostForTwo: number | null;
+  cheapestWins: number;
+  dishSnippetCount: number;
+}
+
+export interface NearbyPlatformVenue {
+  id: string;
+  name: string;
+  venueKind: string;
+  address: string;
+  rating: number | null;
+  distanceKm: number | null;
+  verdict?: RestaurantPlatformVerdict;
+  byPlatform: Record<string, FoodPlatformOffer>;
+  platforms: FoodPlatformOffer[];
+}
+
+export interface CompareNearbyPlatformsResponse {
+  venues: NearbyPlatformVenue[];
+  overallPlatforms: PlatformAggregateStats[];
+  recommendedPlatform: {
+    platform: string;
+    reason: string;
+  } | null;
+  checkedCount: number;
 }

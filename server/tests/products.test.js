@@ -413,6 +413,27 @@ test('search facets are scoped and multi-store savings ignore excluded imports',
     },
   });
 
+  await productStore.upsertProductFromListing({
+    title: 'FacetScope Clean Code Book',
+    brand: 'Pearson',
+    category: 'Books',
+    listing: {
+      store: 'Amazon',
+      url: 'https://www.amazon.in/dp/B0FACETBOOK1',
+      price: 799,
+    },
+  });
+
+  const electronicsGrouped = await productStore.searchProducts({
+    query: 'FacetScope',
+    category: 'electronics',
+    limit: 20,
+  });
+  assert.deepEqual(
+    electronicsGrouped.products.map((p) => p.category).sort(),
+    ['Cameras', 'Smartphones']
+  );
+
   const scoped = await productStore.searchProducts({
     query: 'FacetScope',
     category: 'Smartphones',

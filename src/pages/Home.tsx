@@ -11,9 +11,18 @@ import {
   Link2,
   RotateCcw,
   ArrowRight,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+  X,
 } from 'lucide-react';
 import ProductCard from '../components/ProductCard';
-import { CATEGORIES } from '../data/categories';
+import {
+  CATEGORIES,
+  ELECTRONICS_CATEGORIES,
+  ELECTRONICS_CATEGORY,
+  OTHER_CATEGORIES,
+} from '../data/categories';
 import { useAuth } from '../contexts/AuthContext';
 import { getCatalogStats, prioritizeRecentProducts } from '../lib/catalogUtils';
 import {
@@ -36,6 +45,7 @@ export default function Home() {
   const [searchTerm, setSearchTerm] = useState('');
   const [tracking, setTracking] = useState(false);
   const [trackError, setTrackError] = useState('');
+  const [showElectronics, setShowElectronics] = useState(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuth();
@@ -61,6 +71,10 @@ export default function Home() {
   const wishlistIds = new Set(wishlist.map((w) => w.productId));
   const catalogStats = getCatalogStats(stats);
   const categoryCounts = catalogStats.categoryCounts;
+  const electronicsCount = ELECTRONICS_CATEGORIES.reduce(
+    (sum, cat) => sum + (categoryCounts[cat.id] || 0),
+    0
+  );
   const recentProducts = prioritizeRecentProducts(recentData?.products || [], 12);
   const isUrlDetected = looksLikeShoppingUrl(searchTerm);
 
@@ -194,9 +208,48 @@ export default function Home() {
         </section>
 
         <section id="categories" className="mx-auto max-w-5xl">
-          <h2 className="mb-4 text-center text-2xl font-bold text-slate-950">Explore Categories</h2>
+          <div className="mb-4 flex flex-col items-center text-center">
+            <h2 className="text-2xl font-bold text-slate-950">Explore Categories</h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Click Electronics to browse all {ELECTRONICS_CATEGORIES.length} tech categories or pick any category below
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {CATEGORIES.map((category) => {
+            <button
+              type="button"
+              onClick={() => setShowElectronics((prev) => !prev)}
+              aria-expanded={showElectronics}
+              className={`group flex min-h-28 flex-col justify-between rounded-xl border p-5 text-left transition-all duration-200 cursor-pointer ${
+                showElectronics
+                  ? 'border-emerald-500 bg-emerald-50/60 shadow-md ring-2 ring-emerald-500/20'
+                  : 'border-emerald-200 bg-white shadow-sm hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-md'
+              }`}
+            >
+              <div className="mb-4 flex items-start justify-between gap-2">
+                <ELECTRONICS_CATEGORY.icon
+                  className="h-7 w-7 text-emerald-700 transition-transform duration-200 group-hover:scale-105"
+                  strokeWidth={1.8}
+                />
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                  <span>{ELECTRONICS_CATEGORIES.length} items</span>
+                  {showElectronics ? (
+                    <ChevronUp className="h-3 w-3" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" />
+                  )}
+                </span>
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-950">Electronics</p>
+                <p className="mt-1 text-xs font-medium text-slate-600">
+                  {electronicsCount > 0
+                    ? `${electronicsCount} product${electronicsCount === 1 ? '' : 's'} tracked`
+                    : 'Phones, laptops, TVs & more'}
+                </p>
+              </div>
+            </button>
+
+            {OTHER_CATEGORIES.map((category) => {
               const count = categoryCounts[category.id] || 0;
               const isActive = count > 0;
               return (
@@ -206,14 +259,14 @@ export default function Home() {
                   className={`group min-h-28 rounded-xl border p-5 transition-all duration-200 ${
                     isActive
                       ? 'border-slate-200 bg-white shadow-sm hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md'
-                      : 'border-slate-200/80 bg-white/80 opacity-80 hover:border-emerald-200 hover:opacity-100 hover:shadow-sm'
+                      : 'border-slate-200/80 bg-white/80 opacity-85 hover:border-emerald-200 hover:opacity-100 hover:shadow-sm'
                   }`}
                 >
                   <category.icon
                     className={`mb-4 h-7 w-7 transition-transform duration-200 ${
                       isActive
                         ? 'text-emerald-700 group-hover:scale-105'
-                        : 'text-emerald-700/60 group-hover:text-emerald-700'
+                        : 'text-emerald-700/70 group-hover:text-emerald-700'
                     }`}
                     strokeWidth={1.8}
                   />
@@ -226,7 +279,95 @@ export default function Home() {
                 </Link>
               );
             })}
+
+            <Link
+              to="/categories"
+              className="group min-h-28 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md"
+            >
+              <Layers
+                className="mb-4 h-7 w-7 text-emerald-700 transition-transform duration-200 group-hover:scale-105"
+                strokeWidth={1.8}
+              />
+              <p className="text-sm font-semibold text-slate-900">All Categories</p>
+              <p className="mt-1 text-xs font-medium text-slate-600">
+                {catalogStats.total > 0
+                  ? `${catalogStats.total} products total`
+                  : `View all ${CATEGORIES.length} categories`}
+              </p>
+            </Link>
           </div>
+
+          {showElectronics && (
+            <div className="mt-4 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm sm:p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                    <ELECTRONICS_CATEGORY.icon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-950 sm:text-base">
+                      All Electronics ({ELECTRONICS_CATEGORIES.length} Categories)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Pick a tech subcategory or explore all electronics together
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    to="/search?category=electronics"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+                  >
+                    <span>Browse All Electronics</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setShowElectronics(false)}
+                    aria-label="Close electronics categories"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+                {ELECTRONICS_CATEGORIES.map((category) => {
+                  const count = categoryCounts[category.id] || 0;
+                  const isActive = count > 0;
+                  return (
+                    <Link
+                      key={category.id}
+                      to={`/search?category=${category.id}`}
+                      className={`group rounded-xl border p-3.5 transition-all duration-200 ${
+                        isActive
+                          ? 'border-slate-200 bg-white shadow-sm hover:border-emerald-300 hover:shadow-md'
+                          : 'border-slate-200/80 bg-slate-50/60 hover:border-emerald-200 hover:bg-white'
+                      }`}
+                    >
+                      <category.icon
+                        className={`mb-2.5 h-5 w-5 transition-transform duration-200 ${
+                          isActive
+                            ? 'text-emerald-700 group-hover:scale-105'
+                            : 'text-emerald-700/70 group-hover:text-emerald-700'
+                        }`}
+                        strokeWidth={1.8}
+                      />
+                      <p className="text-xs font-semibold text-slate-900 sm:text-sm">
+                        {category.name}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-500">
+                        {isActive
+                          ? `${count} product${count === 1 ? '' : 's'} tracked`
+                          : 'Browse live stores'}
+                      </p>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="mx-auto mt-12 max-w-5xl">

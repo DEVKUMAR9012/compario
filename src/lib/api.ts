@@ -19,8 +19,11 @@ import type {
   WishlistEntry,
 } from '../types/trackedProduct';
 import type {
+  CompareNearbyPlatformsResponse,
   FoodCartCompareResponse,
   FoodCartInput,
+  FoodVenueType,
+  NearbyRestaurant,
   NearbyRestaurantsResponse,
   RestaurantPlatformsResponse,
 } from '../types/food';
@@ -347,6 +350,7 @@ export async function fetchNearbyRestaurants(params: {
   query?: string;
   lat?: number | null;
   lng?: number | null;
+  venueType?: FoodVenueType;
   limit?: number;
 }): Promise<NearbyRestaurantsResponse> {
   const res = await api.get('/food/nearby', {
@@ -355,9 +359,20 @@ export async function fetchNearbyRestaurants(params: {
       ...(params.query ? { query: params.query } : {}),
       ...(params.lat !== null && params.lat !== undefined ? { lat: params.lat } : {}),
       ...(params.lng !== null && params.lng !== undefined ? { lng: params.lng } : {}),
+      ...(params.venueType ? { venueType: params.venueType } : {}),
       ...(params.limit ? { limit: params.limit } : {}),
     },
   });
+  return res.data;
+}
+
+export async function compareNearbyPlatformsApi(params: {
+  restaurants: Array<Pick<NearbyRestaurant, 'id' | 'name' | 'address' | 'venueKind' | 'rating' | 'distanceKm' | 'website'>>;
+  area?: string;
+  dish?: string;
+  limit?: number;
+}): Promise<CompareNearbyPlatformsResponse> {
+  const res = await api.post('/food/compare-nearby', params);
   return res.data;
 }
 

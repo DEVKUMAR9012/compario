@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -15,11 +16,13 @@ import {
   Sparkles,
   Star,
   Trash2,
+  TrendingDown,
   UtensilsCrossed,
 } from 'lucide-react';
 import LogoBadge from '../components/LogoBadge';
 import {
   compareFoodCartsApi,
+  compareNearbyPlatformsApi,
   extractApiError,
   fetchNearbyRestaurants,
   fetchRestaurantPlatforms,
@@ -28,6 +31,7 @@ import { getStoreLogo } from '../lib/logos';
 import type {
   FoodCartCompareResponse,
   FoodCartInput,
+  FoodVenueType,
   NearbyRestaurant,
 } from '../types/food';
 
@@ -174,17 +178,22 @@ function localCompareFallback(carts: FoodCartInput[]): FoodCartCompareResponse {
 export default function FoodCompare() {
   const [dishInput, setDishInput] = useState('');
   const [areaInput, setAreaInput] = useState('Connaught Place, New Delhi');
+  const [venueType, setVenueType] = useState<FoodVenueType>('all');
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState('');
+  const [locationBannerDismissed, setLocationBannerDismissed] = useState(false);
+  const autoGeoCheckedRef = useRef(false);
   const [submittedSearch, setSubmittedSearch] = useState<{
     area: string;
     query: string;
+    venueType: FoodVenueType;
     lat: number | null;
     lng: number | null;
   }>({
     area: 'Connaught Place, New Delhi',
     query: '',
+    venueType: 'all',
     lat: null,
     lng: null,
   });
@@ -270,17 +279,24 @@ export default function FoodCompare() {
       'food-nearby',
       submittedSearch.area,
       submittedSearch.query,
+      submittedSearch.venueType,
       submittedSearch.lat,
       submittedSearch.lng,
     ],
-    queryFn: () =>
-      fetchNearbyRestaurants({
+    queryFn: async () => {
+      const res = await fetchNearbyRestaurants({
         area: submittedSearch.area,
         query: submittedSearch.query,
+        venueType: submittedSearch.venueType,
         lat: submittedSearch.lat,
         lng: submittedSearch.lng,
-        limit: 16,
-      }),
+        limit: 18,
+      });
+      if (res.resolvedArea && !submittedSearch.area) {
+        setAreaInput(res.resolvedArea);
+      }
+      return res;
+    },
     enabled: Boolean(
       submittedSearch.area || submittedSearch.query || submittedSearch.lat !== null
     ),
@@ -296,17 +312,47 @@ export default function FoodCompare() {
     return restaurants[0] || null;
   }, [selectedRestaurant, restaurants]);
 
+  const resolvedSearchArea =
+    nearbyQuery.data?.resolvedArea || submittedSearch.area || activeRestaurant?.address || '';
+
+  const compareNearbyQuery = useQuery({
+    queryKey: [
+      'food-compare-nearby',
+      restaurants.slice(0, 5).map((r) => r.id).join('|'),
+      resolvedSearchArea,
+      submittedSearch.query,
+    ],
+    queryFn: () =>
+      compareNearbyPlatformsApi({
+        restaurants: restaurants.slice(0, 5).map((r) => ({
+          id: r.id,
+          name: r.name,
+          address: r.address,
+          venueKind: r.venueKind,
+          rating: r.rating,
+          distanceKm: r.distanceKm,
+          website: r.website,
+        })),
+        area: resolvedSearchArea,
+        dish: submittedSearch.query,
+        limit: 5,
+      }),
+    enabled: restaurants.length > 0,
+    staleTime: 15 * 60 * 1000,
+    retry: false,
+  });
+
   const platformsQuery = useQuery({
     queryKey: [
       'food-platforms',
       activeRestaurant?.name || '',
-      submittedSearch.area,
+      resolvedSearchArea,
       submittedSearch.query,
     ],
     queryFn: () =>
       fetchRestaurantPlatforms({
         restaurant: activeRestaurant!.name,
-        area: submittedSearch.area || activeRestaurant!.address,
+        area: resolvedSearchArea || activeRestaurant!.address,
         dish: submittedSearch.query,
         website: activeRestaurant!.website,
       }),
@@ -330,12 +376,13 @@ export default function FoodCompare() {
         setAreaInput('');
         setGeoLoading(false);
         setSelectedRestaurant(null);
-        setSubmittedSearch({
+        setSubmittedSearch((prev) => ({
           area: '',
           query: dishInput.trim(),
+          venueType: prev.venueType,
           lat,
           lng,
-        });
+        }));
       },
       (err) => {
         setGeoLoading(false);
@@ -347,6 +394,35 @@ export default function FoodCompare() {
     );
   }, [dishInput]);
 
+  // Silently auto-detect GPS on mount only if permission was already granted
+  useEffect(() => {
+    if (autoGeoCheckedRef.current) return;
+    autoGeoCheckedRef.current = true;
+    if (!navigator.permissions?.query || !navigator.geolocation) return;
+    navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((status) => {
+        if (status.state === 'granted') {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              const lat = Number(pos.coords.latitude.toFixed(5));
+              const lng = Number(pos.coords.longitude.toFixed(5));
+              setCoords({ lat, lng });
+              setAreaInput('');
+              setSubmittedSearch((prev) => ({ ...prev, area: '', lat, lng }));
+            },
+            () => {
+              // Ignore silent background failure; user still has manual prompt
+            },
+            { enableHighAccuracy: true, timeout: 8000 }
+          );
+        }
+      })
+      .catch(() => {
+        // Permissions API unsupported
+      });
+  }, []);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setGeoError('');
@@ -356,6 +432,7 @@ export default function FoodCompare() {
     setSubmittedSearch({
       area: trimmedArea,
       query: dishInput.trim(),
+      venueType,
       lat: useCoords?.lat ?? null,
       lng: useCoords?.lng ?? null,
     });
@@ -455,6 +532,40 @@ export default function FoodCompare() {
     setDishRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== id) : prev));
   };
 
+  const prefillDishFromSnippet = (platformName: string, dish: string, price: number) => {
+    const platKey =
+      platformName === 'Zomato'
+        ? 'zomatoPrice'
+        : platformName === 'Swiggy'
+          ? 'swiggyPrice'
+          : platformName === 'Magicpin'
+            ? 'magicpinPrice'
+            : null;
+    if (!platKey) return;
+    setUseExtensionCarts(false);
+    setDishRows((prev) => {
+      const existingIdx = prev.findIndex(
+        (r) => r.name.trim().toLowerCase() === dish.trim().toLowerCase() || !r.name.trim()
+      );
+      if (existingIdx >= 0) {
+        return prev.map((r, i) =>
+          i === existingIdx ? { ...r, name: dish, [platKey]: String(price) } : r
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: `dish-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: dish,
+          qty: 1,
+          zomatoPrice: platKey === 'zomatoPrice' ? String(price) : '',
+          swiggyPrice: platKey === 'swiggyPrice' ? String(price) : '',
+          magicpinPrice: platKey === 'magicpinPrice' ? String(price) : '',
+        },
+      ];
+    });
+  };
+
   const whatsappShareUrl = useMemo(() => {
     if (!comparisonResult.cheapest || comparisonResult.carts.length < 2) return '';
     const summaryLines = comparisonResult.carts.map(
@@ -484,10 +595,10 @@ export default function FoodCompare() {
               <span>Nearby Food &amp; Platform Comparison</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-text-primary tracking-tight">
-              Compare Zomato, Swiggy, Magicpin &amp; EatSure Around You
+              Compare Hotels &amp; Restaurants Across Zomato, Swiggy &amp; Magicpin
             </h1>
             <p className="text-sm text-text-secondary mt-1.5 max-w-3xl">
-              Find real restaurants near your location with verified platform ratings, direct ordering pages, and an exact rupee-by-rupee final bill &amp; coupon calculator (or auto-sync live Zomato &amp; Swiggy carts via the Compario Chrome Extension).
+              Share your location to discover nearby hotels &amp; restaurants, see overall platform ratings &amp; cost-for-two verdicts (BuyHatke style), and calculate exact checkout savings.
             </p>
           </div>
 
@@ -501,6 +612,43 @@ export default function FoodCompare() {
             {showExtensionGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
+
+        {/* Location Ask / GPS Prompt Banner */}
+        {!coords && !locationBannerDismissed && (
+          <div className="mb-5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700 shrink-0">
+                <Navigation className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs sm:text-sm font-bold text-slate-900">
+                  Allow Location for Exact Nearby Hotels &amp; Restaurants
+                </p>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Detect your current street/city automatically, sort venues by distance (km), and rank Zomato vs Swiggy around you.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleUseGps}
+                disabled={geoLoading}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {geoLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Navigation className="w-3.5 h-3.5" />}
+                <span>Use My Location</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLocationBannerDismissed(true)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Skip
+              </button>
+            </div>
+          </div>
+        )}
 
         {showExtensionGuide && (
           <div className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-5 text-xs text-slate-700 space-y-2">
@@ -596,8 +744,38 @@ export default function FoodCompare() {
           </div>
         )}
 
-        {/* Quick presets */}
+        {/* Venue Type Tabs + Quick presets */}
         <div className="mt-4 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-text-secondary mr-1">
+            Show:
+          </span>
+          {(
+            [
+              ['all', 'All (Hotels & Restaurants)'],
+              ['restaurants', 'Restaurants & Cafes'],
+              ['hotels', 'Hotels & Dining'],
+            ] as const
+          ).map(([typeVal, label]) => (
+            <button
+              key={typeVal}
+              type="button"
+              onClick={() => {
+                setVenueType(typeVal);
+                setSelectedRestaurant(null);
+                setSubmittedSearch((prev) => ({ ...prev, venueType: typeVal }));
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                submittedSearch.venueType === typeVal
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-background text-text-secondary border-border hover:border-slate-300 hover:text-text-primary'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-text-secondary mr-1">
             Areas:
           </span>
@@ -609,7 +787,13 @@ export default function FoodCompare() {
                 setCoords(null);
                 setAreaInput(area);
                 setSelectedRestaurant(null);
-                setSubmittedSearch({ area, query: dishInput.trim(), lat: null, lng: null });
+                setSubmittedSearch((prev) => ({
+                  ...prev,
+                  area,
+                  query: dishInput.trim(),
+                  lat: null,
+                  lng: null,
+                }));
               }}
               className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 submittedSearch.area === area
@@ -673,6 +857,86 @@ export default function FoodCompare() {
         </section>
       )}
 
+      {/* BuyHatke-Style Overall Area Platform Leaderboard */}
+      {(compareNearbyQuery.isLoading || (compareNearbyQuery.data && compareNearbyQuery.data.checkedCount > 0)) && (
+        <section className="bg-surface border border-border rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <TrendingDown className="w-4 h-4 text-emerald-700" />
+                <h2 className="text-base sm:text-lg font-bold text-text-primary">
+                  Overall Platform Comparison Around {nearbyQuery.data?.area || submittedSearch.area || 'You'}
+                </h2>
+              </div>
+              <p className="text-xs text-text-secondary mt-0.5">
+                {compareNearbyQuery.isLoading
+                  ? 'Scanning Zomato, Swiggy, Magicpin & EatSure across your top nearby hotels & restaurants...'
+                  : compareNearbyQuery.data?.recommendedPlatform
+                    ? `Winner: ${compareNearbyQuery.data.recommendedPlatform.platform} — ${compareNearbyQuery.data.recommendedPlatform.reason}`
+                    : `Scanned top ${compareNearbyQuery.data?.checkedCount || 0} nearby venues`}
+              </p>
+            </div>
+            {compareNearbyQuery.data?.recommendedPlatform && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-800 self-start sm:self-center shrink-0">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
+                Best Overall: {compareNearbyQuery.data.recommendedPlatform.platform}
+              </span>
+            )}
+          </div>
+
+          {compareNearbyQuery.isLoading ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[1, 2, 3, 4].map((idx) => (
+                <div key={idx} className="h-20 rounded-2xl border border-border bg-background animate-pulse" />
+              ))}
+            </div>
+          ) : compareNearbyQuery.data ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {compareNearbyQuery.data.overallPlatforms.slice(0, 4).map((plat, idx) => (
+                <div
+                  key={plat.platform}
+                  className={`rounded-2xl border p-3.5 ${
+                    idx === 0
+                      ? 'border-emerald-300 bg-emerald-50/50'
+                      : 'border-border bg-background/60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <LogoBadge src={getStoreLogo(plat.platform)} alt={plat.platform} size="sm" />
+                      <span className="font-bold text-xs sm:text-sm text-text-primary truncate">
+                        {plat.platform}
+                      </span>
+                    </div>
+                    {idx === 0 && (
+                      <span className="rounded-full bg-emerald-700 text-white text-[9px] font-bold px-2 py-0.5 shrink-0">
+                        TOP
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-2.5 flex items-baseline justify-between text-xs">
+                    <span className="text-text-secondary">
+                      {plat.verifiedCount}/{plat.totalChecked} indexed
+                    </span>
+                    {plat.avgRating !== null && (
+                      <span className="font-bold text-amber-700">{plat.avgRating.toFixed(1)}★</span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] font-semibold text-text-primary">
+                    {plat.avgCostForTwo
+                      ? `Avg ${formatInr(plat.avgCostForTwo)} for two`
+                      : plat.dishSnippetCount > 0
+                        ? `${plat.dishSnippetCount} live dish prices`
+                        : 'Live search verified'}
+                    {plat.cheapestWins > 0 ? ` · ${plat.cheapestWins} cheapest` : ''}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      )}
+
       {/* Main 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: Real Nearby Restaurants */}
@@ -680,7 +944,7 @@ export default function FoodCompare() {
           <div className="flex items-center justify-between px-1">
             <div>
               <h2 className="text-lg font-bold text-text-primary">
-                Nearby Restaurants
+                Nearby Hotels &amp; Restaurants
               </h2>
               <p className="text-xs text-text-secondary">
                 Real Google Places listings in {nearbyQuery.data?.area || submittedSearch.area || 'your area'}
@@ -712,10 +976,17 @@ export default function FoodCompare() {
               {restaurants.map((rest) => {
                 const isSelected = activeRestaurant?.id === rest.id;
                 return (
-                  <button
+                  <div
                     key={rest.id}
-                    type="button"
                     onClick={() => setSelectedRestaurant(rest)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedRestaurant(rest);
+                      }
+                    }}
                     className={`w-full text-left rounded-2xl border p-4 transition-all cursor-pointer ${
                       isSelected
                         ? 'bg-emerald-50/60 border-emerald-500 shadow-sm'
@@ -724,9 +995,17 @@ export default function FoodCompare() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div>
-                        <h3 className="font-bold text-text-primary text-sm sm:text-base">
-                          {rest.name}
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h3 className="font-bold text-text-primary text-sm sm:text-base">
+                            {rest.name}
+                          </h3>
+                          {rest.venueKind === 'Hotel' && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                              <Building2 className="w-2.5 h-2.5" />
+                              Hotel
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-emerald-700 font-medium mt-0.5">
                           {rest.category}
                           {rest.priceLevel ? ` · ${rest.priceLevel}` : ''}
@@ -748,12 +1027,30 @@ export default function FoodCompare() {
                     {rest.address && (
                       <p className="text-xs text-text-secondary mt-2 line-clamp-2">{rest.address}</p>
                     )}
-                    <div className="mt-3 flex items-center justify-between text-xs">
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className={isSelected ? 'font-semibold text-emerald-800' : 'text-text-secondary'}>
-                        {isSelected ? 'Viewing Zomato, Swiggy & Magicpin →' : 'Click to compare platforms'}
+                        {isSelected ? 'Selected for comparison →' : 'Click to inspect platforms'}
                       </span>
+                      {rest.platformSearchUrls && (
+                        <div
+                          className="flex flex-wrap items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {(['Zomato', 'Swiggy', 'Magicpin'] as const).map((pName) => (
+                            <a
+                              key={pName}
+                              href={rest.platformSearchUrls![pName]}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rounded-md border border-border bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-emerald-400 hover:text-emerald-800"
+                            >
+                              {pName}
+                            </a>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -793,6 +1090,23 @@ export default function FoodCompare() {
               </div>
             ) : (
               <div className="space-y-3">
+                {platformsQuery.data?.verdict && (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <Sparkles className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                      <div className="text-xs">
+                        <span className="font-bold text-emerald-950">BuyHatke Verdict: </span>
+                        <span className="text-emerald-900">{platformsQuery.data.verdict.summaryLine}</span>
+                      </div>
+                    </div>
+                    {platformsQuery.data.verdict.hasDirectSite && (
+                      <span className="rounded-full bg-white border border-emerald-300 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 shrink-0 self-start sm:self-center">
+                        Direct Venue Site Found
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {(platformsQuery.data?.platforms || []).map((offer) => (
                   <div
                     key={offer.platform}
@@ -840,14 +1154,19 @@ export default function FoodCompare() {
                       {offer.dishMentions && offer.dishMentions.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           {offer.dishMentions.map((dm, i) => (
-                            <span
+                            <button
                               key={`${dm.dish}-${i}`}
-                              className="inline-flex items-center gap-1 text-[11px] bg-white border border-border rounded-md px-2 py-0.5 text-text-primary"
+                              type="button"
+                              onClick={() => prefillDishFromSnippet(offer.platform, dm.dish, dm.price)}
+                              title="Click to load dish & price into Checkout Calculator below"
+                              className="inline-flex items-center gap-1 text-[11px] bg-white border border-border hover:border-emerald-400 rounded-md px-2 py-0.5 text-text-primary cursor-pointer transition-colors"
                             >
                               <span>{dm.dish}:</span>
                               <strong>{formatInr(dm.price)}</strong>
-                              <span className="text-[10px] text-text-secondary">(snippet)</span>
-                            </span>
+                              {(offer.platform === 'Zomato' || offer.platform === 'Swiggy' || offer.platform === 'Magicpin') && (
+                                <span className="text-[10px] font-semibold text-emerald-700">+ Compare</span>
+                              )}
+                            </button>
                           ))}
                         </div>
                       )}
