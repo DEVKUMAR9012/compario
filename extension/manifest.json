@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Compario — Price Tracker & Food Comparator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "BuyHatke-style live price comparison across Indian stores plus real Zomato & Swiggy cart comparison in your active browser tab.",
   "permissions": [
     "storage",
@@ -54,7 +54,7 @@
         "https://www.tatacliq.com/*",
         "https://www.nykaa.com/*"
       ],
-      "js": ["shoppingContent.js"],
+      "js": ["structuredData.js", "shoppingContent.js"],
       "run_at": "document_idle"
     },
     {
@@ -65,7 +65,7 @@
         "https://www.magicpin.in/*",
         "https://www.eatsure.com/*"
       ],
-      "js": ["foodContent.js"],
+      "js": ["structuredData.js", "foodContent.js"],
       "run_at": "document_idle"
     },
     {

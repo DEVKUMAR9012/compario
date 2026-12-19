@@ -20,15 +20,48 @@
     }
   }
 
-  function parseRupee(raw) {
-    const cleaned = String(raw || '').replace(/,/g, '');
-    const m = cleaned.match(/₹\s*(\d+(?:\.\d{1,2})?)|Rs\.?\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)/i);
-    if (!m) return 0;
-    const n = Number(m[1] || m[2] || m[3]);
-    return Number.isFinite(n) && n >= 0 && n <= 50000 ? Math.round(n) : 0;
+  const { readGraph, list, text, hasType, rupees, offerPrice, field } = globalThis.comparioStructuredData;
+
+  function readFoodSchema() {
+    const { nodes, resolve } = readGraph();
+    const order = nodes.find(node => hasType(node, 'Order'));
+    const restaurant = resolve(order?.seller) || nodes.find(node => hasType(node, 'Restaurant'));
+    const menu = [];
+    const cart = [];
+    const seen = new Set();
+    function visit(value) {
+      for (const input of list(value)) {
+        const node = resolve(input);
+        if (!node || typeof node !== 'object' || seen.has(node) || menu.length >= 18) continue;
+        seen.add(node);
+        if (hasType(node, 'MenuItem')) {
+          const name = text(node.name);
+          const price = list(node.offers || node).map(resolve).map(offerPrice).find(n => n > 0 && n <= 50000);
+          if (name && price) menu.push({ name, price, qty: 1 });
+        }
+        visit(node.hasMenu || node.menu);
+        visit(node.hasMenuSection);
+        visit(node.hasMenuItem);
+      }
+    }
+    visit(restaurant);
+    if (!menu.length) visit(nodes);
+    for (const entry of list(order?.orderedItem).map(resolve)) {
+      const item = resolve(entry?.orderedItem) || entry;
+      const name = text(item?.name);
+      const qty = Number(entry?.orderQuantity ?? 1);
+      const offer = resolve(list(entry?.acceptedOffer || item?.offers || entry)[0]);
+      const price = offerPrice(offer);
+      if (name && Number.isSafeInteger(qty) && qty > 0 && price > 0 && price <= 50000) {
+        cart.push({ name, price, qty });
+      }
+    }
+    return { name: text(restaurant?.name), menu, cart, total: offerPrice(order) };
   }
 
   function extractRestaurantName() {
+    const name = field(document, ['[itemtype$="/Restaurant"] [itemprop="name"]', '[data-testid="restaurant-name"]', '[data-cy="restaurant-name"]']);
+    if (name) return name;
     const h1 = document.querySelector('h1');
     const h1Text = String(h1?.textContent || '').replace(/\s+/g, ' ').trim();
     if (h1Text && h1Text.length >= 2 && h1Text.length <= 80 && !/cart|checkout|order/i.test(h1Text)) {
@@ -45,65 +78,62 @@
     return cleaned.slice(0, 70);
   }
 
-  function extractBillLine(patterns) {
-    const candidates = document.querySelectorAll('div, p, span, li, tr');
-    for (const el of candidates) {
+  function readBill() {
+    const lines = [];
+    for (const el of document.querySelectorAll('div, p, span, li, tr, [data-testid], [data-cy]')) {
       if (el.children.length > 4) continue;
-      const text = String(el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!text || text.length > 90) continue;
-      if (patterns.some((p) => p.test(text))) {
-        const priceMatches = text.match(/₹\s*[\d,]+(?:\.\d{1,2})?/g);
-        if (priceMatches && priceMatches.length > 0) {
-          return parseRupee(priceMatches[priceMatches.length - 1]);
-        }
-      }
+      const label = text(el.getAttribute('data-testid') || el.getAttribute('data-cy')).replace(/[-_]/g, ' ');
+      const content = text(el.textContent);
+      if (!content || content.length > 100) continue;
+      const amounts = content.match(/(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d+)?/gi);
+      if (amounts?.length !== 1) continue;
+      const price = rupees(amounts[0]);
+      if (price <= 50000) lines.push({ label, content, price });
     }
-    return null;
+    return pattern => lines.find(line => pattern.test(line.label) || pattern.test(line.content))?.price;
   }
 
-  function extractVisibleMenuDishes() {
-    const items = [];
-    const seen = new Set();
-    const cards = document.querySelectorAll('[data-testid*="menu"], [data-testid*="dish"], [class*="item"], [class*="dish"], div');
-    for (const el of cards) {
-      if (items.length >= 18) break;
-      if (el.children.length > 6 || el.children.length < 1) continue;
-      const text = String(el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (text.length < 6 || text.length > 120) continue;
-      const m = text.match(/^([A-Za-z][A-Za-z0-9\s&'()/-]{3,52}?)\s+(?:₹|Rs\.?\s*)([\d,]{2,4})\b/);
-      if (!m) continue;
-      const name = m[1].trim();
-      const price = parseRupee(m[2]);
-      if (!name || price < 25 || price > 5000) continue;
-      if (/delivery|discount|coupon|free|off\b|item total|to pay|gst|fee/i.test(name)) continue;
-      const key = `${name.toLowerCase()}::${price}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({ name, qty: 1, price });
+  function readDishes(selector) {
+    const items = new Map();
+    for (const el of document.querySelectorAll(selector)) {
+      if (items.size >= 18) break;
+      const content = text(el.textContent);
+      if (content.length > 180 || el.children.length > 8) continue;
+      const match = content.match(/^([A-Za-z][A-Za-z0-9\s&'()/-]{2,52}?)\s*(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)/i);
+      const name = field(el, ['[itemprop="name"]', '[data-testid="item-name"]', '[data-testid="dish-name"]', 'h3', 'h4']) || match?.[1]?.trim();
+      if (!name || /delivery|discount|coupon|free|off\b|item total|subtotal|to pay|gst|fee\b/i.test(name)) continue;
+      const currency = field(el, ['[itemprop="priceCurrency"]']);
+      if (currency && !/^INR$/i.test(currency)) continue;
+      const price = rupees(field(el, ['[itemprop="price"]', '[data-testid="unit-price"]', '[data-testid="price"]', '[data-price]']) || match?.[2]);
+      const qty = Number(field(el, ['[data-testid="quantity"]', '[itemprop="orderQuantity"]']) || 1);
+      if (!price || price > 50000 || !Number.isSafeInteger(qty) || qty < 1) continue;
+      items.set(name.toLowerCase() + ':' + price, { name, qty, price });
     }
-    return items;
+    return Array.from(items.values());
   }
 
   function extractLiveCartAndMenu() {
     const platform = detectPlatform();
     if (!platform) return null;
 
-    const restaurantName = extractRestaurantName();
-    const itemTotal = extractBillLine([/^item\s*total/i, /^subtotal/i]);
-    const deliveryFee = extractBillLine([/delivery\s*(?:fee|partner\s*fee|charge)/i]) ?? 0;
-    const packagingFee = extractBillLine([/packaging|restaurant\s*charges?/i]) ?? 0;
-    const platformFee = extractBillLine([/platform\s*fee/i]) ?? 0;
-    const gstAmount = extractBillLine([/gst|taxes/i]) ?? 0;
-    const couponDiscount = extractBillLine([/coupon|item\s*discount|promo\s*discount|total\s*savings/i]) ?? 0;
-    const finalTotal = extractBillLine([/^to\s*pay/i, /^grand\s*total/i, /^total\s*payable/i]);
-
-    const menuItems = extractVisibleMenuDishes();
-    const items =
-      menuItems.length > 0
-        ? menuItems.slice(0, 8)
-        : itemTotal && itemTotal > 0
-          ? [{ name: `${restaurantName || platform} Order Subtotal`, qty: 1, price: itemTotal }]
-          : [];
+    const schema = readFoodSchema();
+    const restaurantName = schema.name || extractRestaurantName();
+    const bill = readBill();
+    const itemTotal = bill(/^(?:item\s*total|subtotal)/i);
+    const deliveryFee = bill(/delivery\s*(?:fee|partner\s*fee|charge)/i) ?? 0;
+    const packagingFee = bill(/packaging|restaurant\s*charges?/i) ?? 0;
+    const platformFee = bill(/platform\s*fee/i) ?? 0;
+    const gstAmount = bill(/gst|taxes/i) ?? 0;
+    const couponDiscount = bill(/coupon|item\s*discount|promo\s*discount|total\s*savings/i) ?? 0;
+    const finalTotal = bill(/^(?:to\s*pay|grand\s*total|total\s*payable|final\s*total)/i) ?? schema.total;
+    let items = schema.cart.length ? schema.cart : readDishes('[data-testid="cart-item"], [data-cy="cart-item"], [itemtype$="/OrderItem"]');
+    // A checkout's own subtotal takes precedence over partial rows or a nearby menu.
+    if (itemTotal != null && items.reduce((sum, i) => sum + i.price * i.qty, 0) !== itemTotal) items = [];
+    if (!items.length && itemTotal == null && !finalTotal) {
+      items = schema.menu.length ? schema.menu : readDishes('[itemtype$="/MenuItem"], [data-testid*="menu"], [data-testid*="dish"], [data-cy="menu-item"]');
+      if (!items.length) items = readDishes('[class*="item"], [class*="dish"], div');
+      items = items.slice(0, 8);
+    }
 
     const hasUsefulData = Boolean(
       restaurantName && (items.length > 0 || (finalTotal && finalTotal > 0) || (itemTotal && itemTotal > 0))
@@ -113,7 +143,7 @@
       platform,
       restaurantName,
       items,
-      itemSubtotal: itemTotal || items.reduce((s, i) => s + i.price * i.qty, 0),
+      itemSubtotal: itemTotal ?? items.reduce((s, i) => s + i.price * i.qty, 0),
       deliveryFee,
       packagingFee,
       platformFee,

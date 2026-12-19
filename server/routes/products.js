@@ -1,3 +1,5 @@
+import { withSearchCache } from '../services/matcher/httpSearchCache.js';
+import { productLink } from '../../shared/productLink.js';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { optionalAuth } from '../middleware/auth.js';
@@ -205,10 +207,11 @@ export function createProductsRouter({
   onProductUpdated = checkAlertsForProduct,
 } = {}) {
   const router = express.Router();
+  const searchHttp = withSearchCache(liveSearcher);
 
   async function handleTrackRequest(req, res, { defaultAutoCompare = false } = {}) {
     try {
-      const rawUrl = req.body?.url;
+      const rawUrl = productLink(req.body?.url) || req.body?.url;
       const forceRefresh = Boolean(req.body?.forceRefresh);
       const autoCompare =
         req.body?.autoCompare !== undefined ? Boolean(req.body.autoCompare) : defaultAutoCompare;
@@ -448,7 +451,7 @@ export function createProductsRouter({
       const limit = Number(req.query.limit) || 20;
       const category = String(req.query.category || '').trim();
       const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
-      const result = await liveSearcher(query, { limit, category, page });
+      const result = await searchHttp(query, { limit, category, page });
       return res.json(result);
     } catch (err) {
       return sendError(res, err, 'Failed to search live Indian stores.');
@@ -721,7 +724,7 @@ export function createProductsRouter({
         return res.status(404).json({ error: 'Product not found.' });
       }
 
-      const rawUrl = req.body?.url;
+      const rawUrl = productLink(req.body?.url) || req.body?.url;
       validateProductUrl(rawUrl);
 
       const scraped = await scraper(rawUrl);

@@ -17,6 +17,7 @@ import { getPriceHistoryReadiness } from '../lib/priceHistory';
 import {
   extractApiError,
   fetchLiveSearch,
+  liveSearchKey,
   fetchProducts,
   looksLikeShoppingUrl,
   normalizeShoppingUrl,
@@ -107,15 +108,16 @@ export default function CommandPalette() {
         limit: 6,
         sort: debouncedQuery ? 'relevance' : 'popular',
       }),
-    enabled: isOpen,
+    enabled: isOpen && !isUrlInput,
     staleTime: 30_000,
   });
 
   const shouldSearchLive = isOpen && !isUrlInput && debouncedQuery.length >= 2;
   const { data: liveData, isFetching: liveFetching } = useQuery({
-    queryKey: ['palette-live', debouncedQuery],
+    queryKey: liveSearchKey(debouncedQuery),
     queryFn: () => fetchLiveSearch(debouncedQuery),
     enabled: shouldSearchLive,
+    retry: false,
     staleTime: 120_000,
   });
 

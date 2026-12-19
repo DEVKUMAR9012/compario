@@ -1,4 +1,5 @@
-const TRUSTED_STORE = /amazon|flipkart|croma|reliance\s*digital|vijay\s*sales|tata\s*cliq|jiomart|poorvika|sangeetha|lotus\s*electronics/i;
+import { PRICE_FLOOR_RATIO, PRICE_CEILING_RATIO, TRUSTED_STORE } from '../../shared/indianStores.js';
+
 
 function indiaDayKey(timestamp) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -63,8 +64,8 @@ export function sanitizeDailyBestPriceHistory(
     const lowerHalf = trustedPrices.slice(0, Math.ceil(trustedPrices.length / 2));
     const dayAnchor = median(lowerHalf);
     const effectiveAnchor = dayAnchor || (day === todayKey ? Number(anchorPrice) || null : null);
-    const minimum = effectiveAnchor ? effectiveAnchor * 0.55 : 0;
-    const maximum = effectiveAnchor ? effectiveAnchor * 1.55 : Infinity;
+    const minimum = effectiveAnchor ? effectiveAnchor * PRICE_FLOOR_RATIO : 0;
+    const maximum = effectiveAnchor ? effectiveAnchor * PRICE_CEILING_RATIO : Infinity;
     const valid = observations.filter((point) => {
       const accepted = point.price >= minimum && point.price <= maximum;
       if (!accepted) filteredOutCount += 1;

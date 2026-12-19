@@ -86,6 +86,7 @@ Copy the example file and keep real credentials in `server/.env`. Never commit t
 | --- | --- | --- |
 | `MONGODB_URI` | Persistent product, user, and alert storage | Defaults to local MongoDB at `127.0.0.1:27017/compario`. |
 | `JWT_SECRET` | Signing authentication tokens | Replace the example value with a long, private secret. |
+| `SERPER_MONITOR_MAX_LOOKUPS` | Optional fallback for blocked price checks | Defaults to `0`. Set a per-cycle search limit between 1 and 50 to opt in. |
 | `SERPER_API_KEY` | Live shopping and food platform discovery | Get a key from [Serper.dev](https://serper.dev/). |
 | `PORT` | API server | Defaults to `5001`. |
 | `CLIENT_URL` | API CORS allowlist | Defaults to `http://localhost:5173`. |
@@ -110,7 +111,16 @@ Check the server health response at `http://localhost:5001/api/health`. It repor
 | `npm run lint` | Run Oxlint across the project. |
 | `npm run sync:catalog` | Fetch and save live results for configured category searches. |
 
+## Verification
+
+Run `node --test server/tests/*.test.js`, `npx tsc -p tsconfig.app.json --noEmit`, `npx tsc -p tsconfig.node.json --noEmit`, `npm run lint` and `npm run build`. After building, `node scripts/check-bundle.mjs` checks the 400 kB limit for each JavaScript file. CI runs these checks on pushes and pull requests. The extension tests load the shipped content scripts in manifest order against saved HTML in `server/tests/fixtures`.
+
 ## Production notes
+
+- Run both builds from the repository root so the API and frontend can import `shared/`. Vercel installs development dependencies to build the static frontend. Render can use `npm ci --omit=dev` and `node server/index.js` with environment variables set on the service.
+- With `SERPER_API_KEY` and a positive monitor budget, a blocked scrape can trigger one shopping search per product. The monitor accepts a newer observation only when the offer identity, retailer, variant and price checks pass. Logs record Serper calls, cache hits, coalesced requests and provider-reported credits. Missing credit counts stay unknown.
+- The live search endpoint can show a labelled cached result for up to 30 minutes during provider failures. That fallback never updates prices or triggers alerts. In-memory caches disappear on restart.
+
 
 Deploy the frontend and API with the correct public client origin, a production MongoDB connection, and private server-side credentials. The API applies Helmet security headers and exposes `/api/health` for monitoring. Sleeping hosts can use an external scheduler to call `POST /api/cron/price-check` with the configured `x-cron-secret` header.
 

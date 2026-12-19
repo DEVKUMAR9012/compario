@@ -2,15 +2,7 @@
   const ext = globalThis.chrome;
   const HOST_ID = 'compario-shopping-extension-root';
 
-  function parseInr(raw) {
-    const cleaned = String(raw || '')
-      .replace(/[^\d.,]/g, '')
-      .replace(/,/g, '');
-    const m = cleaned.match(/\d+(?:\.\d{1,2})?/);
-    if (!m) return 0;
-    const n = Number(m[0]);
-    return Number.isFinite(n) && n >= 20 && n <= 2000000 ? Math.round(n) : 0;
-  }
+  const { list, text, hasType, readGraph, rupees, offerPrice, field } = globalThis.comparioStructuredData;
 
   function safeUrl(url) {
     try {
@@ -48,79 +40,59 @@
     return false;
   }
 
-  function readJsonLdProduct() {
-    const scripts = document.querySelectorAll('script[type="application/ld+json"]');
-    for (const s of scripts) {
-      try {
-        const parsed = JSON.parse(s.textContent || '');
-        const nodes = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(parsed?.['@graph'])
-            ? parsed['@graph']
-            : [parsed];
-        for (const node of nodes) {
-          const type = String(node?.['@type'] || '').toLowerCase();
-          if (type === 'product') {
-            const offers = Array.isArray(node.offers) ? node.offers[0] : node.offers;
-            const price = parseInr(offers?.price ?? offers?.lowPrice ?? '');
-            const title = String(node.name || '').trim();
-            const image = Array.isArray(node.image) ? node.image[0] : node.image;
-            if (title) {
-              return { title, price, image: typeof image === 'string' ? image : '' };
-            }
-          }
-        }
-      } catch {
-        // Ignore invalid JSON-LD blocks
-      }
-    }
-    return null;
-  }
-
   function extractVisibleProduct() {
-    const ld = readJsonLdProduct();
-    const titleEl =
-      document.querySelector('#productTitle') ||
-      document.querySelector('span.VU-ZEz, h1.yhB1nd, h1.pdp-title, h1[class*="title"], h1');
-    const title = String(titleEl?.textContent || ld?.title || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const { nodes, resolve } = readGraph();
+    const products = nodes.filter(node => hasType(node, 'Product'));
+    const current = new URL(window.location.href);
+    const product = products.find(node => {
+      if (!node.url) return false;
+      try {
+        const url = new URL(node.url, current);
+        return url.origin === current.origin && url.pathname === current.pathname;
+      } catch {
+        return false;
+      }
+    }) || (products.length === 1 ? products[0] : null);
 
-    const priceSelectors = [
-      '.priceToPay .a-offscreen',
-      '#corePriceDisplay_desktop_feature_div .a-offscreen',
-      '.Nx9bqj.CxhGGd',
-      '.Nx9bqj',
-      '._30jeq3._16Jk6d',
-      '.pdp-price strong',
-      '[data-testid="price"], [class*="pdp-price"], [class*="ProductPrice"]',
-    ];
-    let price = ld?.price || 0;
-    for (const sel of priceSelectors) {
-      const el = document.querySelector(sel);
-      if (el) {
-        const parsed = parseInr(el.textContent);
-        if (parsed > 0) {
-          price = parsed;
+    const offers = list(product?.offers).map(resolve);
+    const prices = offers.map(offerPrice).filter(price => price >= 20 && price <= 2000000);
+    let price = prices.length ? Math.min(...prices) : 0;
+    if (!price) {
+      // Never revive a sold-out or foreign listing from an old price in the DOM.
+      if (offers.length && offers.every(o => /outofstock|soldout|discontinued/i.test(o?.availability) ||
+        (o?.priceCurrency && text(o.priceCurrency).toUpperCase() !== 'INR'))) return null;
+      const currency = field(document, ['[itemprop="priceCurrency"]', 'meta[property="product:price:currency"]']);
+      const availability = document.querySelector('[itemprop="availability"]')?.getAttribute('href');
+      if ((currency && !/^INR$/i.test(currency)) || /outofstock|soldout|discontinued/i.test(availability)) return null;
+      for (const selector of [
+        '[itemprop="price"]', 'meta[property="product:price:amount"]', 'meta[property="og:price:amount"]',
+        '[data-testid="selling-price"]', '[data-testid="price"]', '[data-price]',
+        '.priceToPay .a-offscreen', '#corePriceDisplay_desktop_feature_div .a-offscreen',
+        '.Nx9bqj.CxhGGd', '.Nx9bqj', '._30jeq3._16Jk6d', '.pdp-price strong',
+        '[class*="pdp-price"]', '[class*="ProductPrice"]',
+      ]) {
+        const value = rupees(field(document, [selector]));
+        if (value >= 20 && value <= 2000000) {
+          price = value;
           break;
         }
       }
     }
-
-    const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
-    const mainImg =
-      document.querySelector('#landingImage')?.getAttribute('src') ||
-      ld?.image ||
-      ogImg;
-
-    if (!title || price <= 0) return null;
-
+    const title = text(product?.name) || field(document, [
+      '[itemtype$="/Product"] [itemprop="name"]', '[data-testid="product-title"]', '#productTitle',
+      'meta[property="og:title"]', 'span.VU-ZEz, h1.yhB1nd, h1.pdp-title, h1[class*="title"], h1',
+    ]);
+    if (!title || !price) return null;
+    const image = resolve(list(product?.image)[0]);
+    const src = text(image?.url || image?.contentUrl || image) ||
+      field(document, ['meta[property="og:image"]']) ||
+      document.querySelector('#landingImage, img[itemprop="image"]')?.getAttribute('src');
     return {
-      url: window.location.href,
+      url: current.href,
       title,
       price,
       store: detectStoreFromHost(),
-      image: mainImg || '',
+      image: src && safeUrl(src) !== '#' ? src : '',
     };
   }
 

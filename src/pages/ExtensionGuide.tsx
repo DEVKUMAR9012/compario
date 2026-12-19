@@ -53,7 +53,7 @@ export default function ExtensionGuide() {
               Download Extension (.zip)
             </a>
             <span className="text-[11px] text-center text-slate-500">
-              v1.0.0 · Ready for Chrome, Edge &amp; Brave
+              v1.0.1 · Ready for Chrome, Edge &amp; Brave
             </span>
           </div>
         </div>

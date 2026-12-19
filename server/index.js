@@ -1,14 +1,10 @@
 import './loadEnv.js';
-import dns from 'node:dns';
+import { preferIPv4 } from './services/matcher/serperClient.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Avoid Windows IPv6 Happy-Eyeballs connection stalls when calling external APIs (Serper, Atlas)
-try {
-  dns.setDefaultResultOrder('ipv4first');
-} catch {
-  // Ignore on runtimes without ipv4first support
-}
+preferIPv4();
+
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';

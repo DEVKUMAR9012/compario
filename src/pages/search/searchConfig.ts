@@ -1,0 +1,28 @@
+export const CATEGORY_LIVE_QUERIES: Record<string, string> = {
+  electronics: 'iPhone 15 Samsung Galaxy MacBook Sony headphones LG Smart TV',
+  smartphones: 'iPhone 15 Samsung Galaxy S24 OnePlus 5G',
+  laptops: 'MacBook Air HP Pavilion ASUS Vivobook laptop',
+  fashion: 'Nike Adidas Puma sneakers running shoes Levi jeans',
+  'home-kitchen': 'Philips air fryer LG washing machine Dyson vacuum Prestige induction',
+  beauty: 'Minimalist niacinamide sunscreen Philips trimmer Dyson Airwrap perfume',
+  sports: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey',
+  books: 'Atomic Habits Psychology of Money Indian Polity bestseller books',
+  grocery: 'Nescafe coffee almonds Tata Tea peanut butter',
+  'cars-vehicles': 'Maruti Swift Hyundai Creta Tata Punch Nexon car price India',
+  'bikes-scooters': 'Royal Enfield Hunter 350 Yamaha R15 Honda Activa price India',
+  'musical-instruments': 'Yamaha Casio acoustic electric guitar digital piano India',
+  headphones: 'Sony Bose JBL wireless headphones',
+  smartwatches: 'Apple Watch Samsung Galaxy Watch smartwatch',
+  monitors: 'LG Dell BenQ 27 inch monitor',
+  gaming: 'PlayStation 5 Nintendo Switch gaming',
+  cameras: 'Sony Canon Fujifilm mirrorless camera',
+  accessories: 'Anker power bank Samsung T7 SSD fast charger',
+  tablets: 'Apple iPad Air Samsung Galaxy Tab Xiaomi Pad Kindle India',
+  'smart-tvs': 'Sony Bravia LG OLED Samsung 4K Smart TV India',
+  'speakers-audio': 'JBL Bose Marshall Bluetooth speaker soundbar India',
+  appliances: 'LG Split AC Samsung refrigerator IFB washing machine Dyson purifier',
+  'pc-components': 'AMD Ryzen Intel Core RTX GPU motherboard NVMe SSD',
+  'networking-printers': 'TP-Link WiFi 6 router Epson EcoTank HP LaserJet printer',
+};
+
+export const ITEMS_PER_PAGE = 20;

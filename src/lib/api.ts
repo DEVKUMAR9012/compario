@@ -1,3 +1,4 @@
+import { productLink } from '../../shared/productLink.js';
 import axios from 'axios';
 import type {
   AlertChannelsConfig,
@@ -119,13 +120,15 @@ const SHOPPING_URL_RE =
 
 export function looksLikeShoppingUrl(input: string): boolean {
   const trimmed = input.trim();
+  if (productLink(trimmed)) return true;
   if (!trimmed || /\s/.test(trimmed)) return false;
   return SHOPPING_URL_RE.test(trimmed);
 }
 
 export function normalizeShoppingUrl(input: string): string {
   const trimmed = input.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const link = productLink(trimmed);
+  if (link) return link;
   return `https://${trimmed}`;
 }
 
@@ -168,6 +171,10 @@ export async function trackFromSearch(payload: {
     autoCompare: payload.autoCompare ?? true,
   });
   return res.data;
+}
+
+export function liveSearchKey(query: string, category = 'all') {
+  return ['live-search', query.trim().toLowerCase(), category || 'all'] as const;
 }
 
 export async function fetchLiveSearch(

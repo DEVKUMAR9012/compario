@@ -1,18 +1,6 @@
+import { PRICE_FLOOR_RATIO, PRICE_CEILING_RATIO, isTrustedStoreUrl } from '../../shared/indianStores.js';
 import { isExcludedInternationalStoreUrl } from './indianStores';
 import type { StoreListing } from '../types/trackedProduct';
-
-const TRUSTED_STORE_HOSTS = [
-  /(^|\.)amazon\.in$/i,
-  /(^|\.)flipkart\.com$/i,
-  /(^|\.)croma\.com$/i,
-  /(^|\.)reliancedigital\.in$/i,
-  /(^|\.)vijaysales\.com$/i,
-  /(^|\.)tatacliq\.com$/i,
-  /(^|\.)jiomart\.com$/i,
-  /(^|\.)poorvika\.com$/i,
-  /(^|\.)sangeethamobiles\.com$/i,
-  /(^|\.)lotuselectronics\.com$/i,
-];
 
 function getListingUrl(listing: StoreListing) {
   return listing.canonicalUrl || listing.url;
@@ -39,19 +27,7 @@ export function isVerifiedListing(listing: StoreListing) {
 
 export function isTrustedStore(listing: StoreListing) {
   if (!isVerifiedListing(listing)) return false;
-  try {
-    const parsed = new URL(getListingUrl(listing));
-    if (TRUSTED_STORE_HOSTS.some((pattern) => pattern.test(parsed.hostname))) return true;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      ((host === 'samsung.com' || host.endsWith('.samsung.com')) &&
-        /^\/in(?:\/|$)/i.test(parsed.pathname)) ||
-      ((host === 'apple.com' || host.endsWith('.apple.com')) &&
-        /^\/in(?:\/|$)/i.test(parsed.pathname))
-    );
-  } catch {
-    return false;
-  }
+  return isTrustedStoreUrl(getListingUrl(listing));
 }
 
 function lowerHalfMedian(values: number[]) {
@@ -104,6 +80,6 @@ export function getVerifiedListings(listings: StoreListing[], fallbackAnchor?: n
 
   return candidates.filter((listing) => {
     const price = Number(listing.price);
-    return !anchor || (price >= anchor * 0.55 && price <= anchor * 1.55);
+    return !anchor || (price >= anchor * PRICE_FLOOR_RATIO && price <= anchor * PRICE_CEILING_RATIO);
   });
 }

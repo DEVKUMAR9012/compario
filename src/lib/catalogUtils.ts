@@ -1,3 +1,4 @@
+import { normalizeQuery } from '../../shared/searchText.js';
 import type { CatalogStats, TrackedProduct } from '../types/trackedProduct';
 import { ELECTRONICS_CATEGORY_IDS } from '../data/categories';
 import { getDailyBestPriceHistory } from './priceHistory';
@@ -54,7 +55,7 @@ export function filterAndPaginateProducts({
   totalPages: number;
   liveCount: number;
 } {
-  const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const tokens = normalizeQuery(q).split(/\s+/).filter(Boolean);
   const categoryKey = category && category !== 'all' ? category.trim().toLowerCase() : '';
   const categorySlug = categoryKey ? slugifyCategory(categoryKey) : '';
   const brandSet = new Set(brands.map((brand) => brand.toLowerCase()));
@@ -94,15 +95,13 @@ export function filterAndPaginateProducts({
       }
     }
     if (tokens.length > 0) {
-      const haystack = [
+      const haystack = normalizeQuery([
         product.title,
         product.brand,
         product.category,
         ...Object.values(product.specs || {}),
         ...product.listings.map((listing) => listing.store),
-      ]
-        .join(' ')
-        .toLowerCase();
+      ].join(' '));
       if (!tokens.every((token) => haystack.includes(token))) return false;
     }
     return true;

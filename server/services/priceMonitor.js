@@ -1,3 +1,4 @@
+import { createBlockedRefresh, isBlockedScrape } from './blockedPriceRefresh.js';
 import * as defaultProductStore from '../productStore.js';
 import * as defaultAuthStore from '../store.js';
 import { sendPriceDropAlertEmail } from './mailer.js';
@@ -173,6 +174,8 @@ export async function runPriceCheckCycle({
   concurrency = 3,
   force = false,
   staleHours = 6,
+  serperSearch,
+  maxSerperLookups,
 } = {}) {
   if (isCycleRunning) {
     return { skipped: true, productsScanned: 0, listingsUpdated: 0, alertsTriggered: 0, errors: [] };
@@ -182,6 +185,7 @@ export async function runPriceCheckCycle({
   lastPriceCheckAt = new Date().toISOString();
   try {
     const allProducts = await store.getAllTrackedProducts();
+    const refreshBlocked = createBlockedRefresh({ search: serperSearch, limit: maxSerperLookups });
     const cutoff = Date.now() - staleHours * 60 * 60 * 1000;
 
     const workItems = [];
@@ -215,24 +219,34 @@ export async function runPriceCheckCycle({
         productsScanned += 1;
 
         const refreshedListings = [];
+        const blocked = [];
         for (const listing of staleListings) {
           const targetUrl = listing.canonicalUrl || listing.url;
           try {
             const scraped = await scrapeImpl(targetUrl);
             if (scraped?.listing) {
               refreshedListings.push(scraped.listing);
-              listingsUpdated += 1;
             }
           } catch (err) {
-            errors.push({
+            const failure = {
               productId: product.id,
               store: listing.store,
               url: targetUrl,
               error: err?.message || 'Scrape failed',
-            });
+            };
+            if (isBlockedScrape(err)) blocked.push({ listing, failure });
+            else errors.push(failure);
           }
         }
 
+        if (blocked.length) {
+          const recovered = await refreshBlocked(product, blocked).catch(() => []);
+          const recoveredUrls = new Set(recovered.map((entry) => entry.canonicalUrl || entry.url));
+          for (const { failure } of blocked) {
+            if (!recoveredUrls.has(failure.url)) errors.push(failure);
+          }
+          refreshedListings.push(...recovered);
+        }
         if (refreshedListings.length > 0) {
           try {
             const updatedProduct = await store.mergeListingsIntoProduct(
@@ -240,6 +254,7 @@ export async function runPriceCheckCycle({
               refreshedListings,
               { incrementTrackCount: false }
             );
+            listingsUpdated += refreshedListings.length;
             const alertRes = await checkAlertsForProduct(updatedProduct, { sendEmailImpl, store });
             alertsTriggered += alertRes.triggeredCount;
           } catch (err) {
