@@ -17,6 +17,7 @@ const {
   computeMatchScore,
   discoverLiveProducts,
   findCrossStoreMatches,
+  inferBrandFromTitle,
   isSerperConfigured,
   normalizeStoreName,
   MATCH_THRESHOLD,
@@ -32,6 +33,7 @@ const productStore = await import('../productStore.js');
 const { createProductsRouter } = await import('../routes/products.js');
 const {
   isExcludedInternationalDomain,
+  parseCurrencyAmount,
   parseProductHtml,
   parsePrice,
   sanitizeScrapedText,
@@ -792,4 +794,81 @@ test('Serper Google Shopping integration: 30m TTL cache, store mapping, image en
     }),
   });
   assert.equal(ssrfRes.status, 400);
+});
+
+test('universal search handles Lakhs/Crores, vehicle brands, and Web Search fallback for cars/bikes/random queries', async () => {
+  assert.equal(parsePrice('₹6.46 Lakh'), 646000);
+  assert.equal(parsePrice('Rs. 1.25 Crore'), 12500000);
+  assert.equal(parseCurrencyAmount('Maruti Swift 2026 5 Seater'), null);
+  assert.equal(parseCurrencyAmount('Starts ₹6.46 Lakh ex-showroom'), 646000);
+  assert.equal(parseCurrencyAmount('Swift VXi price Rs. 7.85 - 9.15 Lakh'), 785000);
+  assert.equal(parseCurrencyAmount('Hunter 350 bike starts from ₹1.37L in India'), 137000);
+  assert.equal(parseCurrencyAmount('Engine Oil ₹1,500/L bottle'), 1500);
+  assert.equal(inferBrandFromTitle('Royal Enfield Hunter 350'), 'Royal Enfield');
+  assert.equal(inferBrandFromTitle('Maruti Suzuki Swift VXi'), 'Maruti Suzuki');
+
+  const prevKey = process.env.SERPER_API_KEY;
+  process.env.SERPER_API_KEY = 'test-universal-key';
+  clearSerperCache();
+
+  try {
+    const mockUniversalFetch = async (url) => {
+      if (String(url).includes('/shopping')) {
+        return new Response(JSON.stringify({ shopping: [] }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          organic: [
+            {
+              title: 'Maruti Suzuki Swift Price - CarDekho',
+              link: 'https://www.cardekho.com/maruti/swift',
+              snippet: 'Maruti Suzuki Swift starts ₹6.46 Lakh ex-showroom in Delhi.',
+            },
+            {
+              title: 'Maruti Swift 2026 Price - CarWale',
+              link: 'https://www.carwale.com/maruti-suzuki-cars/swift/',
+              snippet: 'Maruti Swift price in India starts at Rs. 5.84 Lakh.',
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    };
+
+    const carRes = await searchLiveShoppingCatalog('Maruti Swift', { fetchImpl: mockUniversalFetch });
+    assert.equal(carRes.source, 'serper-web');
+    assert.ok(carRes.results.length >= 1);
+    const carOffer = carRes.results[0];
+    assert.equal(carOffer.price, 584000);
+    assert.equal(carOffer.store, 'CarWale');
+    assert.equal(carOffer.category, 'Cars & Vehicles');
+
+    // Non-vehicle random query with 0 shopping results also falls back seamlessly to Web offers
+    const randomRes = await searchLiveShoppingCatalog('Vintage Brass Telescope', {
+      fetchImpl: async (url) => {
+        if (String(url).includes('/shopping')) {
+          return new Response(JSON.stringify({ shopping: [] }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            organic: [
+              {
+                title: 'Handcrafted Brass Telescope 18 inch',
+                link: 'https://www.amazon.in/dp/B0TELESCOPE',
+                snippet: 'Buy Vintage Brass Telescope at ₹2,499 with free shipping.',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.equal(randomRes.source, 'serper-web');
+    assert.equal(randomRes.results[0].price, 2499);
+    assert.equal(randomRes.results[0].store, 'Amazon');
+  } finally {
+    if (prevKey === undefined) delete process.env.SERPER_API_KEY;
+    else process.env.SERPER_API_KEY = prevKey;
+    clearSerperCache();
+  }
 });

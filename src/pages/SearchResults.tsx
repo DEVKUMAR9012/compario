@@ -22,6 +22,7 @@ import {
   ELECTRONICS_CATEGORIES,
   ELECTRONICS_CATEGORY,
   ELECTRONICS_CATEGORY_IDS,
+  MOBILITY_CATEGORIES,
   OTHER_CATEGORIES,
 } from '../data/categories';
 import { useAuth } from '../contexts/AuthContext';
@@ -51,6 +52,9 @@ const CATEGORY_LIVE_QUERIES: Record<string, string> = {
   sports: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey',
   books: 'Atomic Habits Psychology of Money Indian Polity bestseller books',
   grocery: 'Nescafe coffee almonds Tata Tea peanut butter',
+  'cars-vehicles': 'Maruti Swift Hyundai Creta Tata Punch Nexon car price India',
+  'bikes-scooters': 'Royal Enfield Hunter 350 Yamaha R15 Honda Activa price India',
+  'musical-instruments': 'Yamaha Casio acoustic electric guitar digital piano India',
   headphones: 'Sony Bose JBL wireless headphones',
   smartwatches: 'Apple Watch Samsung Galaxy Watch smartwatch',
   monitors: 'LG Dell BenQ 27 inch monitor',
@@ -603,7 +607,7 @@ export default function SearchResults() {
                 Electronics ({electronicsCount})
               </span>
             </button>
-            {OTHER_CATEGORIES.map((cat) => (
+            {[...OTHER_CATEGORIES, ...MOBILITY_CATEGORIES].map((cat) => (
               <button
                 key={cat.id}
                 onClick={() => handleCategorySelect(cat.id)}

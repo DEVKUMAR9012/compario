@@ -58,6 +58,24 @@ const STORE_PATTERNS = [
   { match: (h) => h.includes('blinkit.'), name: 'Blinkit' },
   { match: (h) => h.includes('zepto'), name: 'Zepto' },
   { match: (h) => h.includes('crossword.'), name: 'Crossword' },
+  { match: (h) => h.includes('cardekho.'), name: 'CarDekho' },
+  { match: (h) => h.includes('carwale.'), name: 'CarWale' },
+  { match: (h) => h.includes('bikewale.'), name: 'BikeWale' },
+  { match: (h) => h.includes('bikedekho.'), name: 'BikeDekho' },
+  { match: (h) => h.includes('zigwheels.'), name: 'ZigWheels' },
+  { match: (h) => h.includes('91wheels.'), name: '91Wheels' },
+  { match: (h) => h.includes('cars24.'), name: 'Cars24' },
+  { match: (h) => h.includes('spinny.'), name: 'Spinny' },
+  { match: (h) => h.includes('v3cars.'), name: 'V3Cars' },
+  { match: (h) => h.includes('autocarindia.'), name: 'Autocar India' },
+  { match: (h) => h.includes('olx.'), name: 'OLX India' },
+  { match: (h) => h.includes('bajaao.'), name: 'Bajaao' },
+  { match: (h) => h.includes('woodenstreet.'), name: 'Wooden Street' },
+  { match: (h) => h.includes('urbanladder.'), name: 'Urban Ladder' },
+  { match: (h) => h.includes('indiamart.'), name: 'IndiaMART' },
+  { match: (h) => h.includes('royalenfield.'), name: 'Royal Enfield' },
+  { match: (h) => h.includes('marutisuzuki.'), name: 'Maruti Suzuki' },
+  { match: (h) => h.includes('hindustantimes.'), name: 'HT Auto' },
 ];
 
 const NAMED_HTML_ENTITIES = {
@@ -394,6 +412,51 @@ export function buildAffiliateUrl(rawUrl, store) {
 
 // ─── PARSING HELPERS ─────────────────────────────────────────────────────────
 
+function parseScaledIndianNumber(rawNumber, scaleWord) {
+  const numeric = Number(String(rawNumber || '').replace(/,/g, ''));
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  const scale = String(scaleWord || '').trim().toLowerCase();
+  const isCompactLakh = scale === 'l';
+  const multiplier = scale.startsWith('c')
+    ? 10_000_000
+    : scale.startsWith('l') && (!isCompactLakh || numeric < 500)
+      ? 100_000
+      : 1;
+  const total = Math.round(numeric * multiplier);
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
+/**
+ * Strict INR price parser for free-text web snippets: requires explicit currency symbol (₹/Rs/INR)
+ * or Indian scale word (Lakh/Crore) so years/specs ("2026", "350cc") are never treated as prices.
+ */
+export function parseCurrencyAmount(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
+  }
+  const text = String(raw || '').trim();
+  if (!text) return null;
+
+  // Match scaled ranges first (e.g. "Rs. 7.85 - 9.15 Lakh", "₹6.46 to 9.45 Lakh", "₹1.37L")
+  const scaledRange =
+    text.match(
+      /(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d{1,3})?)\s*(?:(?:[-–—]|\bto\b)\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d{1,3})?\s*)?(crores?|cr\b|lakhs?|lacs?|l(?![a-z/]))/i
+    ) ||
+    text.match(
+      /\b(\d[\d,]*(?:\.\d{1,3})?)\s*(?:(?:[-–—]|\bto\b)\s*\d[\d,]*(?:\.\d{1,3})?\s*)?(crores?|lakhs?|lacs?)\b/i
+    );
+  if (scaledRange) {
+    return parseScaledIndianNumber(scaledRange[1], scaledRange[2]);
+  }
+
+  const currencyFirst = text.match(/(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d{1,3})?)/i);
+  if (currencyFirst) {
+    return parseScaledIndianNumber(currencyFirst[1], '');
+  }
+
+  return null;
+}
+
 export function parsePrice(raw) {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
@@ -401,12 +464,21 @@ export function parsePrice(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
 
+  const strictScaled =
+    text.match(
+      /(?:₹|rs\.?|inr)\s*(\d[\d,]*(?:\.\d{1,3})?)\s*(?:(?:[-–—]|\bto\b)\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d{1,3})?\s*)?(crores?|cr\b|lakhs?|lacs?|l(?![a-z/]))/i
+    ) ||
+    text.match(
+      /\b(\d[\d,]*(?:\.\d{1,3})?)\s*(?:(?:[-–—]|\bto\b)\s*\d[\d,]*(?:\.\d{1,3})?\s*)?(crores?|lakhs?|lacs?)\b/i
+    );
+  if (strictScaled) {
+    return parseScaledIndianNumber(strictScaled[1], strictScaled[2]);
+  }
+
   const match = text.match(/(?:₹|rs\.?|inr)?\s*(\d[\d,]*(?:\.\d{1,2})?)/i);
   if (!match) return null;
 
-  const numeric = Number(match[1].replace(/,/g, ''));
-  if (!Number.isFinite(numeric) || numeric <= 0) return null;
-  return Math.round(numeric);
+  return parseScaledIndianNumber(match[1], '');
 }
 
 function cleanText(text) {
@@ -530,7 +602,19 @@ export function classifyCategory(title = '', url = '', contextText = '') {
     },
     {
       category: 'Home & Kitchen',
-      pattern: /\b(microwaves?|otg\s*ovens?|air\s*fryers?|mixer\s*grinders?|blenders?|juicers?|induction\s*cooktops?|rice\s*cookers?|coffee\s*makers?|pressure\s*cookers?|cookware|non-?stick\s*pans?|mattress(?:es)?|office\s*chairs?|study\s*desks?|recliners?)\b/,
+      pattern: /\b(microwaves?|otg\s*ovens?|air\s*fryers?|mixer\s*grinders?|blenders?|juicers?|induction\s*cooktops?|rice\s*cookers?|coffee\s*makers?|pressure\s*cookers?|cookware|non-?stick\s*pans?|mattress(?:es)?|office\s*chairs?|study\s*desks?|study\s*tables?|recliners?|sofas?|wardrobes?)\b/,
+    },
+    {
+      category: 'Bikes & Scooters',
+      pattern: /\b(motorcycles?|motorbikes?|scooters?|scooty|two[- ]wheelers?|royal\s*enfield|hunter\s*350|classic\s*350|meteor\s*350|himalayan|bullet\s*350|yamaha\s*(?:r15|mt[- ]?15|fz)|ktm\s*(?:duke|rc)|bajaj\s*(?:pulsar|dominar|chetak)|tvs\s*(?:apache|jupiter|ntorq|raider|iqube)|honda\s*(?:activa|shine|cb\d+|sp\s*125)|hero\s*(?:splendor|xtreme|xoom)|ola\s*s1|ather\s*(?:450|rizta)|suzuki\s*(?:access|gixxer|burgman))\b/,
+    },
+    {
+      category: 'Cars & Vehicles',
+      pattern: /\b(cars?|suvs?|sedans?|hatchbacks?|ev\s*cars?|maruti\s*(?:suzuki\s*)?(?:swift|baleno|brezza|dzire|alto|wagonr|ertiga|fronx|grand\s*vitara)|hyundai\s*(?:creta|i20|verna|venue|exter)|tata\s*(?:punch|nexon|harrier|safari|altroz|tiago|curvv)|mahindra\s*(?:thar|scorpio|xuv\d*|bolero)|kia\s*(?:seltos|sonet|carens)|toyota\s*(?:fortuner|innova|hyryder)|honda\s*(?:city|amaze|elevate)|mg\s*(?:hector|comet|windsor)|skoda\s*(?:slavia|kushaq)|volkswagen\s*(?:virtus|taigun))\b/,
+    },
+    {
+      category: 'Musical Instruments',
+      pattern: /\b(guitars?|acoustic\s*guitars?|electric\s*guitars?|bass\s*guitars?|digital\s*pianos?|musical\s*keyboards?|ukuleles?|violins?|drum\s*kits?|cajons?|flutes?|harmoniums?|synthesizers?|studio\s*monitors?)\b/,
     },
   ];
 

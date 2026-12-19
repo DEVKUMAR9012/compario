@@ -135,7 +135,7 @@ export default function Home() {
                 setSearchTerm(event.target.value);
                 if (trackError) setTrackError('');
               }}
-              placeholder="Search products or paste any Amazon, Flipkart, Myntra, Nykaa URL..."
+              placeholder="Search anything (phones, bikes, cars, shoes) or paste any product URL..."
               className="min-w-0 flex-1 bg-transparent px-4 py-2.5 text-sm text-slate-900 outline-none placeholder:text-slate-500 sm:px-5"
             />
             <button

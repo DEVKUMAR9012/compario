@@ -19,10 +19,13 @@ import {
   Cpu,
   Router,
   Refrigerator,
+  Car,
+  Bike,
+  Music,
   type LucideIcon,
 } from 'lucide-react';
 
-export type CategoryGroup = 'electronics' | 'lifestyle';
+export type CategoryGroup = 'electronics' | 'lifestyle' | 'mobility';
 
 export interface Category {
   id: string;
@@ -204,10 +207,35 @@ export const CATEGORIES: Category[] = [
     bannerGradient: 'from-teal-700 to-emerald-900',
     group: 'electronics',
   },
+  {
+    id: 'cars-vehicles',
+    name: 'Cars & Vehicles',
+    icon: Car,
+    description: 'Compare ex-showroom & on-road prices across CarDekho, CarWale, ZigWheels & Cars24',
+    bannerGradient: 'from-slate-800 to-emerald-900',
+    group: 'mobility',
+  },
+  {
+    id: 'bikes-scooters',
+    name: 'Bikes & Scooters',
+    icon: Bike,
+    description: 'Royal Enfield, Yamaha, TVS, Bajaj, Honda & EV scooters across BikeWale, BikeDekho & Flipkart',
+    bannerGradient: 'from-emerald-700 to-slate-900',
+    group: 'mobility',
+  },
+  {
+    id: 'musical-instruments',
+    name: 'Musical Instruments',
+    icon: Music,
+    description: 'Acoustic & electric guitars, digital pianos, keyboards & audio gear across Bajaao, Amazon & more',
+    bannerGradient: 'from-emerald-600 to-teal-800',
+    group: 'mobility',
+  },
 ];
 
 export const ELECTRONICS_CATEGORIES = CATEGORIES.filter((c) => c.group === 'electronics');
 export const OTHER_CATEGORIES = CATEGORIES.filter((c) => c.group === 'lifestyle');
+export const MOBILITY_CATEGORIES = CATEGORIES.filter((c) => c.group === 'mobility');
 export const ELECTRONICS_CATEGORY_IDS = new Set(ELECTRONICS_CATEGORIES.map((c) => c.id));
 export const CATEGORY_MAP = new Map([
   [ELECTRONICS_CATEGORY.id, ELECTRONICS_CATEGORY],

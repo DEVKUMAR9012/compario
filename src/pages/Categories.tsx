@@ -6,6 +6,7 @@ import {
   CATEGORIES,
   ELECTRONICS_CATEGORIES,
   ELECTRONICS_CATEGORY,
+  MOBILITY_CATEGORIES,
   OTHER_CATEGORIES,
 } from '../data/categories';
 import { fetchProductStats } from '../lib/api';
@@ -205,6 +206,55 @@ export default function Categories() {
                   <span>
                     {count > 0 ? `Browse ${count} ${category.name}` : `Explore Live ${category.name}`}
                   </span>
+                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
+                </Link>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Cars, Bikes & Musical Instruments */}
+      <div>
+        <h2 className="mb-4 text-lg font-bold text-text-primary">Vehicles, Bikes &amp; Instruments</h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {MOBILITY_CATEGORIES.map((category) => {
+            const count = categoryCounts[category.id] || 0;
+            return (
+              <div
+                key={category.id}
+                className="bg-surface border border-border rounded-2xl p-6 hover:border-primary/40 hover:shadow-lg transition-all duration-300 flex flex-col justify-between group"
+              >
+                <div>
+                  <div className="flex items-center gap-3.5 mb-4">
+                    <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
+                      <category.icon className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-bold text-text-primary group-hover:text-primary transition-colors">
+                        {category.name}
+                      </h3>
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                          count > 0
+                            ? 'bg-success/10 text-success'
+                            : 'bg-background border border-border text-text-secondary'
+                        }`}
+                      >
+                        {count > 0 ? `${count} Tracked` : 'Live Portal Search'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-sm text-text-secondary mb-5 leading-relaxed">
+                    {category.description}
+                  </p>
+                </div>
+
+                <Link
+                  to={`/search?category=${category.id}`}
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-primary/5 hover:bg-primary text-primary hover:text-white transition-all font-semibold text-sm border border-transparent hover:border-primary/20"
+                >
+                  <span>Explore {category.name}</span>
                   <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
                 </Link>
               </div>

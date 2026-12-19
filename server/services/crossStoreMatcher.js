@@ -6,6 +6,7 @@ import {
   classifyCategory,
   detectStore,
   isExcludedInternationalDomain,
+  parseCurrencyAmount,
   sanitizeScrapedText,
   parsePrice,
 } from './urlScraper.js';
@@ -13,6 +14,8 @@ import {
 export const MATCH_THRESHOLD = 0.62;
 
 const SEARCH_TIMEOUT_MS = 12_000;
+const LIVE_SHOPPING_TIMEOUT_MS = 8_500;
+const LIVE_WEB_TIMEOUT_MS = 10_000;
 
 const DESKTOP_HEADERS = {
   'User-Agent':
@@ -607,9 +610,12 @@ const DEFAULT_ADAPTERS = [
 ];
 
 const SERPER_ENDPOINT = 'https://google.serper.dev/shopping';
+const SERPER_WEB_ENDPOINT = 'https://google.serper.dev/search';
 const SERPER_CACHE_TTL_MS = 30 * 60 * 1000;
 const SERPER_CACHE_MAX_ENTRIES = 500;
 const serperShoppingCache = new Map();
+const serperWebCache = new Map();
+const inFlightSerperRequests = new Map();
 
 const STORE_SOURCE_PATTERNS = [
   [/\bboat(?:\s*lifestyle)?\b/i, 'boAt'],
@@ -642,6 +648,21 @@ const STORE_SOURCE_PATTERNS = [
   [/\blenskart\b/i, 'Lenskart'],
   [/\bwakefit\b/i, 'Wakefit'],
   [/\bcrossword\b/i, 'Crossword'],
+  [/\bcardekho\b/i, 'CarDekho'],
+  [/\bcarwale\b/i, 'CarWale'],
+  [/\bbikewale\b/i, 'BikeWale'],
+  [/\bbikedekho\b/i, 'BikeDekho'],
+  [/\bzigwheels\b/i, 'ZigWheels'],
+  [/\b91wheels\b/i, '91Wheels'],
+  [/\bcars24\b/i, 'Cars24'],
+  [/\bspinny\b/i, 'Spinny'],
+  [/\bbajaao\b/i, 'Bajaao'],
+  [/\bwooden\s*street\b|\bwoodenstreet\b/i, 'Wooden Street'],
+  [/\burban\s*ladder\b|\burbanladder\b/i, 'Urban Ladder'],
+  [/\bindiamart\b/i, 'IndiaMART'],
+  [/\broyal\s*enfield\b/i, 'Royal Enfield'],
+  [/\bmaruti\s*suzuki\b|\bmarutisuzuki\b/i, 'Maruti Suzuki'],
+  [/\bhindustantimes\b/i, 'HT Auto'],
 ];
 
 function getSerperApiKey() {
@@ -676,6 +697,8 @@ export function isSerperConfigured() {
 
 export function clearSerperCache() {
   serperShoppingCache.clear();
+  serperWebCache.clear();
+  inFlightSerperRequests.clear();
 }
 
 export function normalizeStoreName(sourceRaw, canonicalUrl = '') {
@@ -804,24 +827,39 @@ function cloneSerperItems(items) {
   }));
 }
 
-function pruneAndSetSerperCache(cacheKey, items) {
-  if (serperShoppingCache.size >= SERPER_CACHE_MAX_ENTRIES) {
-    const oldestKey = serperShoppingCache.keys().next().value;
+function pruneAndSetCacheEntry(cacheMap, cacheKey, items) {
+  if (cacheMap.has(cacheKey)) {
+    cacheMap.delete(cacheKey);
+  } else if (cacheMap.size >= SERPER_CACHE_MAX_ENTRIES) {
+    const oldestKey = cacheMap.keys().next().value;
     if (oldestKey !== undefined) {
-      serperShoppingCache.delete(oldestKey);
+      cacheMap.delete(oldestKey);
     }
   }
-  serperShoppingCache.set(cacheKey, {
+  cacheMap.set(cacheKey, {
     expiresAt: Date.now() + SERPER_CACHE_TTL_MS,
     items,
   });
+}
+
+function getFreshLruEntry(cacheMap, cacheKey) {
+  const hit = cacheMap.get(cacheKey);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    cacheMap.delete(cacheKey);
+    return null;
+  }
+  // O(1) LRU promotion
+  cacheMap.delete(cacheKey);
+  cacheMap.set(cacheKey, hit);
+  return hit;
 }
 
 async function fetchSerperShoppingCached(
   query,
   {
     fetchImpl = globalThis.fetch,
-    timeoutMs = SEARCH_TIMEOUT_MS,
+    timeoutMs = LIVE_SHOPPING_TIMEOUT_MS,
     gl = 'in',
     hl = 'en',
     num = 15,
@@ -843,100 +881,262 @@ async function fetchSerperShoppingCached(
   }`;
 
   if (!bypassCache) {
-    const hit = serperShoppingCache.get(cacheKey);
+    const hit = getFreshLruEntry(serperShoppingCache, cacheKey);
     if (hit) {
-      if (hit.expiresAt > Date.now()) {
-        return {
-          items: cloneSerperItems(hit.items.slice(0, safeNum)),
-          cached: true,
-        };
-      }
-      serperShoppingCache.delete(cacheKey);
+      return {
+        items: cloneSerperItems(hit.items.slice(0, safeNum)),
+        cached: true,
+      };
     }
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchImpl(SERPER_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Key': apiKey,
-      },
-      body: JSON.stringify({
-        q: cleanQuery,
-        gl,
-        hl,
-        num: Math.max(safeNum, 15),
-        ...(safePage > 1 ? { page: safePage } : {}),
-      }),
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      const providerError = await res.json().catch(() => null);
-      throw new Error(
-        formatSerperHttpError(
-          res.status,
-          providerError?.message || providerError?.error || ''
-        )
-      );
-    }
+  const flightKey = `shop::${cacheKey}`;
+  if (!bypassCache && fetchImpl === globalThis.fetch && inFlightSerperRequests.has(flightKey)) {
+    const sharedItems = await inFlightSerperRequests.get(flightKey);
+    return {
+      items: cloneSerperItems(sharedItems.slice(0, safeNum)),
+      cached: true,
+    };
+  }
 
-    const data = await res.json();
-    const rawItems = Array.isArray(data?.shopping) ? data.shopping : [];
-    const now = new Date();
-    const mapped = [];
-
-    for (const item of rawItems) {
-      const title = cleanText(item?.title);
-      const rawUrl =
-        item?.link ||
-        item?.product_link ||
-        item?.url ||
-        (item?.productId
-          ? `https://www.google.com/search?ibp=oshop&prds=catalogid:${encodeURIComponent(item.productId)}&q=${encodeURIComponent(title || cleanQuery)}&gl=${gl}&udm=28`
-          : '');
-      const price = parsePrice(item?.extracted_price ?? item?.price);
-      if (!rawUrl || !title || price === null) continue;
-
-      let canonical;
-      try {
-        canonical = canonicalizeUrl(rawUrl);
-      } catch {
-        continue;
-      }
-      if (isExcludedInternationalDomain(canonical, item?.source)) continue;
-
-      const store = normalizeStoreName(item?.source, canonical);
-      const rawImage = cleanText(item?.imageUrl || item?.thumbnail || '');
-      const image = /^https?:\/\//i.test(rawImage) ? rawImage : '';
-
-      mapped.push({
-        store,
-        title,
-        price,
-        url: canonical,
-        canonicalUrl: canonical,
-        affiliateUrl: buildAffiliateUrl(canonical, store),
-        image,
-        rating: parseRatingValue(item?.rating),
-        ratingCount: parseRatingCountValue(item?.ratingCount ?? item?.reviews),
-        shipping: cleanText(item?.delivery || item?.shipping),
-        seller: cleanText(item?.source),
-        inStock: true,
-        lastCheckedAt: now,
+  const runRequest = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(SERPER_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': apiKey,
+        },
+        body: JSON.stringify({
+          q: cleanQuery,
+          gl,
+          hl,
+          num: Math.max(safeNum, 15),
+          ...(safePage > 1 ? { page: safePage } : {}),
+        }),
+        signal: controller.signal,
       });
+      if (!res.ok) {
+        const providerError = await res.json().catch(() => null);
+        throw new Error(
+          formatSerperHttpError(
+            res.status,
+            providerError?.message || providerError?.error || ''
+          )
+        );
+      }
+
+      const data = await res.json();
+      const rawItems = Array.isArray(data?.shopping) ? data.shopping : [];
+      const now = new Date();
+      const mapped = [];
+
+      for (const item of rawItems) {
+        const title = cleanText(item?.title);
+        const rawUrl =
+          item?.link ||
+          item?.product_link ||
+          item?.url ||
+          (item?.productId
+            ? `https://www.google.com/search?ibp=oshop&prds=catalogid:${encodeURIComponent(item.productId)}&q=${encodeURIComponent(title || cleanQuery)}&gl=${gl}&udm=28`
+            : '');
+        const price = parsePrice(item?.extracted_price ?? item?.price);
+        if (!rawUrl || !title || price === null) continue;
+
+        let canonical;
+        try {
+          canonical = canonicalizeUrl(rawUrl);
+        } catch {
+          continue;
+        }
+        if (isExcludedInternationalDomain(canonical, item?.source)) continue;
+
+        const store = normalizeStoreName(item?.source, canonical);
+        const rawImage = cleanText(item?.imageUrl || item?.thumbnail || '');
+        const image = /^https?:\/\//i.test(rawImage) ? rawImage : '';
+
+        mapped.push({
+          store,
+          title,
+          price,
+          url: canonical,
+          canonicalUrl: canonical,
+          affiliateUrl: buildAffiliateUrl(canonical, store),
+          image,
+          rating: parseRatingValue(item?.rating),
+          ratingCount: parseRatingCountValue(item?.ratingCount ?? item?.reviews),
+          shipping: cleanText(item?.delivery || item?.shipping),
+          seller: cleanText(item?.source),
+          inStock: true,
+          lastCheckedAt: now,
+        });
+      }
+
+      pruneAndSetCacheEntry(serperShoppingCache, cacheKey, mapped);
+      return mapped;
+    } finally {
+      clearTimeout(timer);
     }
+  };
 
-    pruneAndSetSerperCache(cacheKey, mapped);
-
+  const promise = runRequest();
+  if (fetchImpl === globalThis.fetch) {
+    inFlightSerperRequests.set(flightKey, promise);
+  }
+  try {
+    const mapped = await promise;
     return {
       items: cloneSerperItems(mapped.slice(0, safeNum)),
       cached: false,
     };
   } finally {
-    clearTimeout(timer);
+    if (fetchImpl === globalThis.fetch) {
+      inFlightSerperRequests.delete(flightKey);
+    }
+  }
+}
+
+async function fetchSerperWebOffers(
+  query,
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = LIVE_WEB_TIMEOUT_MS,
+    gl = 'in',
+    hl = 'en',
+    page = 1,
+    bypassCache = false,
+  } = {}
+) {
+  const apiKey = getSerperApiKey();
+  const cleanQuery = cleanText(query);
+  if (!apiKey || !cleanQuery) {
+    return { items: [], cached: false };
+  }
+
+  const safePage = Math.max(1, Math.min(10, Math.floor(Number(page) || 1)));
+  const cacheKey = `web::${cleanQuery.toLowerCase()}${safePage > 1 ? `|p${safePage}` : ''}`;
+
+  if (!bypassCache) {
+    const hit = getFreshLruEntry(serperWebCache, cacheKey);
+    if (hit) {
+      return {
+        items: cloneSerperItems(hit.items),
+        cached: true,
+      };
+    }
+  }
+
+  const flightKey = cacheKey;
+  if (!bypassCache && fetchImpl === globalThis.fetch && inFlightSerperRequests.has(flightKey)) {
+    const shared = await inFlightSerperRequests.get(flightKey);
+    return {
+      items: cloneSerperItems(shared),
+      cached: true,
+    };
+  }
+
+  const runWebRequest = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const searchQ = /\bprice\b/i.test(cleanQuery) ? cleanQuery : `${cleanQuery} price India`;
+    try {
+      const res = await fetchImpl(SERPER_WEB_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': apiKey,
+        },
+        body: JSON.stringify({
+          q: searchQ,
+          gl,
+          hl,
+          num: 12,
+          ...(safePage > 1 ? { page: safePage } : {}),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const providerError = await res.json().catch(() => null);
+        throw new Error(
+          formatSerperHttpError(
+            res.status,
+            providerError?.message || providerError?.error || ''
+          )
+        );
+      }
+
+      const data = await res.json();
+      const organic = Array.isArray(data?.organic) ? data.organic : [];
+      const now = new Date();
+      const mapped = [];
+
+      for (const item of organic) {
+        const rawUrl = item?.link || '';
+        const title = cleanText(item?.title || '');
+        if (!rawUrl || !title) continue;
+        // Skip opaque Google redirect links
+        if (/^https?:\/\/(?:www\.)?google\.[^/]+\/goto/i.test(rawUrl)) continue;
+
+        let canonical;
+        try {
+          canonical = canonicalizeUrl(rawUrl);
+        } catch {
+          continue;
+        }
+        if (isExcludedInternationalDomain(canonical, item?.displayedLink || '')) continue;
+
+        const price = parseCurrencyAmount(
+          `${item?.priceRange || ''} ${item?.snippet || ''} ${title}`
+        );
+        if (price === null || price <= 0) continue;
+
+        const store = normalizeStoreName(item?.displayedLink || item?.source || '', canonical);
+        const rawImage = cleanText(item?.imageUrl || item?.thumbnailUrl || '');
+        const image = /^https?:\/\//i.test(rawImage) ? rawImage : '';
+        const cleanDisplayTitle = title
+          .replace(/\s*[-|:]\s*(CarDekho|CarWale|BikeWale|BikeDekho|ZigWheels|91Wheels|Cars24|Spinny|Amazon\.in|Flipkart).*$/i, '')
+          .trim() || title;
+
+        mapped.push({
+          store,
+          title: cleanDisplayTitle,
+          price,
+          url: canonical,
+          canonicalUrl: canonical,
+          affiliateUrl: buildAffiliateUrl(canonical, store),
+          image,
+          rating: parseRatingValue(item?.rating),
+          ratingCount: parseRatingCountValue(item?.ratingCount ?? item?.reviews),
+          shipping: cleanText(item?.snippet || '').slice(0, 110),
+          seller: store,
+          inStock: true,
+          lastCheckedAt: now,
+        });
+      }
+
+      pruneAndSetCacheEntry(serperWebCache, cacheKey, mapped);
+      return mapped;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const promise = runWebRequest();
+  if (fetchImpl === globalThis.fetch) {
+    inFlightSerperRequests.set(flightKey, promise);
+  }
+  try {
+    const mapped = await promise;
+    return {
+      items: cloneSerperItems(mapped),
+      cached: false,
+    };
+  } finally {
+    if (fetchImpl === globalThis.fetch) {
+      inFlightSerperRequests.delete(flightKey);
+    }
   }
 }
 
@@ -1020,6 +1220,9 @@ const CATEGORY_SEARCH_DEFAULTS = {
   sports: 'Yonex badminton racket dumbbells Decathlon cycle Optimum Nutrition whey',
   books: 'Atomic Habits Psychology of Money bestseller paperback books India',
   grocery: 'Nescafe coffee almonds Tata Tea peanut butter',
+  'cars-vehicles': 'Maruti Swift Hyundai Creta Tata Punch Nexon SUV car price India',
+  'bikes-scooters': 'Royal Enfield Hunter 350 Yamaha R15 Honda Activa Bajaj Pulsar price India',
+  'musical-instruments': 'Yamaha Casio acoustic electric guitar digital piano Bajaao Amazon',
 };
 
 const CATEGORY_DISPLAY_NAMES = {
@@ -1043,9 +1246,15 @@ const CATEGORY_DISPLAY_NAMES = {
   sports: 'Sports',
   books: 'Books',
   grocery: 'Grocery',
+  'cars-vehicles': 'Cars & Vehicles',
+  'bikes-scooters': 'Bikes & Scooters',
+  'musical-instruments': 'Musical Instruments',
 };
 
 const KNOWN_BRANDS = [
+  'Royal Enfield', 'Maruti Suzuki', 'Maruti', 'Hyundai', 'Tata Motors', 'Mahindra',
+  'Kia', 'Toyota', 'Skoda', 'Volkswagen', 'Honda', 'Hero', 'Yamaha', 'Bajaj', 'TVS',
+  'KTM', 'Suzuki', 'Kawasaki', 'Ducati', 'Ola', 'Ather', 'Revolt',
   'Apple', 'Samsung', 'OnePlus', 'Google', 'Xiaomi', 'Redmi', 'Realme', 'Motorola',
   'Nothing', 'iQOO', 'Vivo', 'Oppo', 'Poco', 'Sony', 'Bose', 'Sennheiser', 'JBL',
   'Marshall', 'Sonos', 'Harman Kardon', 'boAt', 'Dell', 'HP', 'Lenovo', 'ASUS', 'Acer', 'MSI', 'LG', 'BenQ', 'ViewSonic',
@@ -1057,20 +1266,49 @@ const KNOWN_BRANDS = [
   'Logitech', 'Razer', 'Keychron', 'Belkin', 'Crucial',
   'Nike', 'Adidas', 'Puma', 'Reebok', 'Skechers', 'Crocs', 'Levi\'s', 'Allen Solly',
   'Woodland', 'Bata', 'American Tourister', 'Samsonite', 'Skybags', 'Safari',
-  'Dyson', 'Philips', 'Prestige', 'Bajaj', 'Havells', 'Kent', 'Eureka Forbes',
+  'Dyson', 'Philips', 'Prestige', 'Havells', 'Kent', 'Eureka Forbes',
   'Milton', 'Cello', 'Wakefit', 'IKEA', 'Minimalist', 'L\'Oreal', 'Nivea', 'Mamaearth',
   'Maybelline', 'Cetaphil', 'Garnier', 'Plum', 'Lakme', 'Himalaya',
   'Yonex', 'Nivia', 'Cosco', 'Decathlon', 'Optimum Nutrition', 'MuscleBlaze',
   'Nescafe', 'Tata', 'Saffola', 'Ferrero Rocher', 'Surf Excel', 'Aashirvaad', 'Fortune',
-  'Penguin', 'HarperCollins', 'Casio',
+  'Penguin', 'HarperCollins', 'Casio', 'Fender', 'Cort', 'Gibson', 'Roland', 'Ibanez', 'Korg',
 ];
 
+// Single-pass precompiled brand detector (O(1) alternation vs compiling ~120 regexes per item)
+const CANONICAL_BRAND_MAP = new Map(KNOWN_BRANDS.map((b) => [b.toLowerCase(), b]));
+// Unify common automaker/brand aliases so CarDekho ("Maruti Suzuki Swift") & CarWale ("Maruti Swift") group together.
+CANONICAL_BRAND_MAP.set('maruti', 'Maruti Suzuki');
+CANONICAL_BRAND_MAP.set('tata motors', 'Tata');
+
+const BRAND_MATCH_REGEX = new RegExp(
+  `\\b(${[...KNOWN_BRANDS]
+    .sort((a, b) => b.length - a.length)
+    .map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|')})\\b`,
+  'i'
+);
+
 export function inferBrandFromTitle(title) {
-  const lower = String(title || '').toLowerCase();
-  for (const b of KNOWN_BRANDS) {
-    if (new RegExp(`\\b${b.toLowerCase()}\\b`, 'i').test(lower)) return b;
+  const m = String(title || '').match(BRAND_MATCH_REGEX);
+  if (!m) return '';
+  return CANONICAL_BRAND_MAP.get(m[1].toLowerCase()) || m[1];
+}
+
+const VEHICLE_AUTO_REGEX =
+  /\b(cars?|bikes?|motorcycles?|motorbikes?|scooters?|scooty|two[- ]wheelers?|suvs?|sedans?|hatchbacks?|ev\s*cars?|ex-?showroom|on-?road|mileage|royal\s*enfield|bullet|hunter\s*350|classic\s*350|himalayan|meteor\s*350|maruti|swift|baleno|brezza|dzire|hyundai|creta|verna|tata\s*punch|nexon|harrier|safari|mahindra|thar|scorpio|xuv\d*|kia\s*seltos|sonet|fortuner|innova|honda\s*(?:city|amaze|activa|shine)|yamaha|r15|mt[- ]?15|ktm|duke|pulsar|apache|jupiter|splendor|ola\s*s1|ather)\b/i;
+
+function isVehicleOrAutoQuery(query = '') {
+  return VEHICLE_AUTO_REGEX.test(cleanText(query));
+}
+
+function queryTokenOverlapScore(queryTokens, title = '') {
+  if (!queryTokens.length) return 1;
+  const hay = normalizeForTokens(title);
+  let hits = 0;
+  for (const tok of queryTokens) {
+    if (hay.includes(tok)) hits += 1;
   }
-  return '';
+  return hits / queryTokens.length;
 }
 
 function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit = 16 } = {}) {
@@ -1089,6 +1327,7 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
         !existing || item.price < existing.price ? item : existing;
       dedupedByStoreKey.set(key, {
         ...nextBest,
+        _brand: brand,
         image: nextBest.image || existing?.image || '',
         rating: nextBest.rating ?? existing?.rating ?? null,
         ratingCount: nextBest.ratingCount ?? existing?.ratingCount ?? null,
@@ -1097,8 +1336,14 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
   }
 
   const groups = [];
+  // O(N) inverted token bucket index so grouping checks only groups sharing meaningful tokens
+  const tokenBuckets = new Map();
+  const queryTokens = normalizeForTokens(query)
+    .split(' ')
+    .filter((t) => t.length >= 2 && !STOPWORDS_AND_NOISE.has(t));
+
   for (const offer of dedupedByStoreKey.values()) {
-    const offerBrand = inferBrandFromTitle(offer.title);
+    const offerBrand = offer._brand ?? inferBrandFromTitle(offer.title);
     const offerCat = classifyCategory(offer.title, offer.canonicalUrl || offer.url, query || category);
 
     const catLower = cleanText(category).toLowerCase();
@@ -1112,16 +1357,30 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
       continue;
     }
 
-    const matchingGroup = groups.find((group) => {
-      if (group.offers.some((o) => o.store.toLowerCase() === offer.store.toLowerCase())) {
-        return false;
+    const offerTokens = tokenizeProduct(offer.title, offerBrand);
+    const indexKeys = Array.from(offerTokens.core).filter((t) => t.length >= 2);
+    const candidateIdxSet = new Set();
+    for (const tok of indexKeys) {
+      const bucket = tokenBuckets.get(tok);
+      if (!bucket) continue;
+      for (const gIdx of bucket) {
+        candidateIdxSet.add(gIdx);
       }
+    }
+
+    let matchingGroup = null;
+    for (const gIdx of candidateIdxSet) {
+      const group = groups[gIdx];
+      if (!group || group._storeKeys.has(offer.store.toLowerCase())) continue;
       const evaluation = computeMatchScore(
         { title: group.title, brand: group.brand, price: group.price },
         { title: offer.title, brand: offerBrand, price: offer.price }
       );
-      return evaluation.matched;
-    });
+      if (evaluation.matched) {
+        matchingGroup = group;
+        break;
+      }
+    }
 
     const offerEntry = {
       store: offer.store,
@@ -1137,6 +1396,7 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
     };
 
     if (matchingGroup) {
+      matchingGroup._storeKeys.add(offer.store.toLowerCase());
       matchingGroup.offers.push(offerEntry);
       matchingGroup.offers.sort((a, b) => a.price - b.price);
       const cheapest = matchingGroup.offers[0];
@@ -1153,6 +1413,7 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
       matchingGroup.storeCount = matchingGroup.offers.length;
     } else {
       const idSource = offer.canonicalUrl || offer.url || offer.title;
+      const newGroupIdx = groups.length;
       groups.push({
         id: Buffer.from(idSource).toString('base64url').slice(0, 24),
         title: offer.title,
@@ -1169,15 +1430,48 @@ function dedupeAndGroupCatalogOffers(items, { query = '', category = '', limit =
         seller: offer.seller || '',
         storeCount: 1,
         offers: [offerEntry],
+        _storeKeys: new Set([offer.store.toLowerCase()]),
+        _relevance: queryTokenOverlapScore(queryTokens, offer.title),
       });
+      for (const tok of indexKeys) {
+        let bucket = tokenBuckets.get(tok);
+        if (!bucket) {
+          bucket = [];
+          tokenBuckets.set(tok, bucket);
+        }
+        bucket.push(newGroupIdx);
+      }
     }
   }
 
-  return groups.slice(0, Math.max(1, Math.min(30, Number(limit) || 15)));
+  // Rank groups with strong query overlap & multi-store offers first (while keeping stability on equal rank)
+  const queryIsVehicle = isVehicleOrAutoQuery(query);
+  const VEHICLE_MINIATURE_OR_PART_RE =
+    /\b(?:scale model|diecast|1:\d+|miniature|collectible|keychain|toy|self motor|cover|guard|sticker|decal|spare)\b/i;
+  const queryWantsAccessory = VEHICLE_MINIATURE_OR_PART_RE.test(query);
+
+  if (queryTokens.length >= 2) {
+    groups.sort((a, b) => {
+      if (queryIsVehicle && !queryWantsAccessory) {
+        const aMini = VEHICLE_MINIATURE_OR_PART_RE.test(a.title) ? 1 : 0;
+        const bMini = VEHICLE_MINIATURE_OR_PART_RE.test(b.title) ? 1 : 0;
+        if (aMini !== bMini) return aMini - bMini;
+      }
+      return (
+        (b._relevance >= 0.5 ? 1 : 0) - (a._relevance >= 0.5 ? 1 : 0) ||
+        b._relevance - a._relevance ||
+        b.storeCount - a.storeCount
+      );
+    });
+  }
+
+  return groups
+    .slice(0, Math.max(1, Math.min(30, Number(limit) || 15)))
+    .map(({ _storeKeys: _s, _relevance: _r, ...clean }) => clean);
 }
 
 /**
- * Search live Indian shopping catalog via Serper.dev and group/deduplicate matching store offers.
+ * Search live Indian shopping catalog via Serper.dev + fast Web fallback for vehicles/random items.
  */
 export async function searchLiveShoppingCatalog(query, options = {}) {
   const cleanQuery = cleanText(query);
@@ -1203,22 +1497,105 @@ export async function searchLiveShoppingCatalog(query, options = {}) {
     };
   }
 
+  const limit = options.limit ?? 20;
+  const queryIsVehicle = isVehicleOrAutoQuery(cleanQuery);
+
   try {
-    const { items, cached } = await fetchSerperShoppingCached(cleanQuery, {
-      ...options,
-      page,
-    });
-    const results = dedupeAndGroupCatalogOffers(items, {
-      query: cleanQuery,
-      category: options.category,
-      limit: options.limit ?? 20,
-    });
+    // For Cars, Bikes & Scooters: fire Web Search & Shopping in parallel so Auto portals return fast (~2s)
+    // Cap Shopping wait at 4.5s so slow Shopping lookups never drag Web Auto results.
+    if (queryIsVehicle) {
+      const [webSettled, shopSettled] = await Promise.allSettled([
+        fetchSerperWebOffers(cleanQuery, { ...options, page }),
+        fetchSerperShoppingCached(cleanQuery, {
+          ...options,
+          timeoutMs: Math.min(Number(options.timeoutMs) || 4_500, 4_500),
+          page,
+        }),
+      ]);
+
+      const webItems = webSettled.status === 'fulfilled' ? webSettled.value.items : [];
+      const shopItems = shopSettled.status === 'fulfilled' ? shopSettled.value.items : [];
+      if (webItems.length === 0 && shopItems.length === 0) {
+        if (webSettled.status === 'rejected') throw webSettled.reason;
+        if (shopSettled.status === 'rejected') throw shopSettled.reason;
+      }
+
+      const combined = [...webItems, ...shopItems];
+      const results = dedupeAndGroupCatalogOffers(combined, {
+        query: cleanQuery,
+        category: options.category,
+        limit,
+      });
+
+      return {
+        query: cleanQuery,
+        page,
+        results,
+        cached:
+          (webSettled.status === 'fulfilled' && webSettled.value.cached) ||
+          (shopSettled.status === 'fulfilled' && shopSettled.value.cached),
+        source: webItems.length > 0 && shopItems.length > 0 ? 'serper-hybrid' : webItems.length > 0 ? 'serper-web' : 'serper',
+      };
+    }
+
+    let shopItems = [];
+    let shopCached = false;
+    let shopError = null;
+    try {
+      const shopRes = await fetchSerperShoppingCached(cleanQuery, {
+        ...options,
+        timeoutMs: Math.min(Number(options.timeoutMs) || LIVE_SHOPPING_TIMEOUT_MS, LIVE_SHOPPING_TIMEOUT_MS),
+        page,
+      });
+      shopItems = shopRes.items;
+      shopCached = shopRes.cached;
+    } catch (err) {
+      shopError = err;
+    }
+
+    const groupedShop =
+      shopItems.length > 0
+        ? dedupeAndGroupCatalogOffers(shopItems, {
+            query: cleanQuery,
+            category: options.category,
+            limit,
+          })
+        : [];
+
+    if (groupedShop.length > 0) {
+      return {
+        query: cleanQuery,
+        page,
+        results: groupedShop,
+        cached: shopCached,
+        source: 'serper',
+      };
+    }
+
+    // Universal fallback: if Shopping returned 0 items or failed/timed out, check fast Serper Web Index
+    const webRes = await fetchSerperWebOffers(cleanQuery, { ...options, page });
+    if (webRes.items.length > 0) {
+      const webResults = dedupeAndGroupCatalogOffers(webRes.items, {
+        query: cleanQuery,
+        category: options.category,
+        limit,
+      });
+      return {
+        query: cleanQuery,
+        page,
+        results: webResults,
+        cached: webRes.cached,
+        source: 'serper-web',
+      };
+    }
+
+    if (shopError) throw shopError;
 
     return {
       query: cleanQuery,
       page,
-      results,
-      cached,
+      results: [],
+      cached: shopCached || webRes.cached,
       source: 'serper',
     };
   } catch (err) {
@@ -1318,11 +1695,31 @@ export async function findCrossStoreMatches(product, options = {}) {
 
   if (isSerperConfigured() && !options.adaptersOnly) {
     try {
-      const serperResult = await fetchSerperShoppingCached(query, { fetchImpl, timeoutMs });
-      if (serperResult.items.length > 0) {
-        candidates = serperResult.items;
+      const wantWebVehicles = isVehicleOrAutoQuery(query);
+      const [shopRes, webRes] = wantWebVehicles
+        ? await Promise.allSettled([
+            fetchSerperShoppingCached(query, { fetchImpl, timeoutMs }),
+            fetchSerperWebOffers(query, { fetchImpl, timeoutMs }),
+          ])
+        : [
+            await fetchSerperShoppingCached(query, { fetchImpl, timeoutMs })
+              .then((value) => ({ status: 'fulfilled', value }))
+              .catch((reason) => ({ status: 'rejected', reason })),
+            { status: 'fulfilled', value: { items: [] } },
+          ];
+
+      if (shopRes.status === 'rejected' && (!wantWebVehicles || webRes.status === 'rejected')) {
+        throw shopRes.reason;
+      }
+
+      const shopItems = shopRes.status === 'fulfilled' ? shopRes.value.items : [];
+      const webItems = webRes.status === 'fulfilled' ? webRes.value.items : [];
+      const mergedItems = wantWebVehicles ? [...webItems, ...shopItems] : shopItems;
+
+      if (mergedItems.length > 0) {
+        candidates = mergedItems;
         searchedStores = Array.from(
-          new Set(['Google Shopping (Serper)', ...serperResult.items.map((item) => item.store).filter(Boolean)])
+          new Set(['Google Shopping (Serper)', ...mergedItems.map((item) => item.store).filter(Boolean)])
         );
       }
     } catch (err) {
