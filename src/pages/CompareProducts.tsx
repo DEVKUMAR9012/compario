@@ -1,26 +1,32 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ChevronRight,
   ExternalLink,
   GitCompareArrows,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
+  Store,
   X,
 } from 'lucide-react';
 import LogoBadge from '../components/LogoBadge';
+import MarketplaceTable from '../components/MarketplaceTable';
 import ProductImage from '../components/ProductImage';
 import { getStoreLogo } from '../lib/logos';
+import { getVerifiedListings } from '../lib/listingFilter';
 import { getPriceHistoryReadiness } from '../lib/priceHistory';
 import {
+  compareProductAcrossStores,
   enrichProductSpecs,
   extractApiError,
   fetchLiveSearch,
   fetchProductByIdOrSlug,
   fetchProducts,
+  refreshProductPrices,
   trackFromSearch,
 } from '../lib/api';
 import type { LiveSearchResult, TrackedProduct } from '../types/trackedProduct';
@@ -90,6 +96,12 @@ export default function CompareProducts() {
   const [debouncedPickerQuery, setDebouncedPickerQuery] = useState('');
   const [addingId, setAddingId] = useState<string | null>(null);
   const [pickerError, setPickerError] = useState('');
+  const [selectedStoreProductId, setSelectedStoreProductId] = useState<string>('');
+  const [storeScanBanner, setStoreScanBanner] = useState<{
+    type: 'success' | 'warning';
+    text: string;
+  } | null>(null);
+  const autoScannedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedPickerQuery(pickerQuery.trim()), 300);
@@ -165,6 +177,144 @@ export default function CompareProducts() {
     [baseProducts, enrichQueries]
   );
   const isEnrichingSpecs = enrichQueries.some((q) => q.isFetching);
+
+  const focusedStoreProduct = useMemo(() => {
+    if (selectedStoreProductId) {
+      const found = products.find(
+        (p) => p.id === selectedStoreProductId || p.slug === selectedStoreProductId
+      );
+      if (found) return found;
+    }
+    return products[0] || null;
+  }, [products, selectedStoreProductId]);
+
+  const focusedVerifiedListings = useMemo(() => {
+    if (!focusedStoreProduct) return [];
+    return getVerifiedListings(
+      focusedStoreProduct.listings || [],
+      focusedStoreProduct.currentBestPrice
+    ).sort(
+      (a, b) => Number(a.inStock === false) - Number(b.inStock === false) || a.price - b.price
+    );
+  }, [focusedStoreProduct]);
+
+  const focusedInStockOffers = useMemo(
+    () => focusedVerifiedListings.filter((l) => l.inStock !== false && l.price > 0),
+    [focusedVerifiedListings]
+  );
+  const focusedCheapestOffer = focusedInStockOffers[0] || null;
+  const focusedHighestOffer =
+    focusedInStockOffers.length >= 2
+      ? focusedInStockOffers[focusedInStockOffers.length - 1]
+      : null;
+  const focusedStoreSavings =
+    focusedCheapestOffer && focusedHighestOffer
+      ? Math.max(0, Math.round(focusedHighestOffer.price - focusedCheapestOffer.price))
+      : 0;
+
+  const updateProductInCache = (updated: TrackedProduct) => {
+    if (!updated?.id) return;
+    if (updated.slug) queryClient.setQueryData(['product', updated.slug], updated);
+    queryClient.setQueryData(['product', updated.id], updated);
+    for (const idOrSlug of activeIds) {
+      if (idOrSlug === updated.id || idOrSlug === updated.slug) {
+        queryClient.setQueryData(['product', idOrSlug], updated);
+      }
+    }
+    queryClient.invalidateQueries({ queryKey: ['product'] });
+  };
+
+  const scanStoresMutation = useMutation({
+    mutationFn: (idOrSlug: string) => compareProductAcrossStores(idOrSlug),
+    onSuccess: (res) => {
+      updateProductInCache(res.product);
+      const count = getVerifiedListings(
+        res.product.listings || [],
+        res.product.currentBestPrice
+      ).length;
+      if (res.addedListings.length > 0) {
+        setStoreScanBanner({
+          type: 'success',
+          text: `Found ${res.addedListings.length} additional store offer${res.addedListings.length === 1 ? '' : 's'} — ${count} verified stores listed now.`,
+        });
+      } else if (res.warnings?.length) {
+        setStoreScanBanner({
+          type: 'warning',
+          text: res.warnings.map((w) => `${w.store}: ${w.reason}`).join(' • '),
+        });
+      } else {
+        setStoreScanBanner({
+          type: 'success',
+          text: `Checked Indian retailers — ${count} verified store offer${count === 1 ? '' : 's'} available.`,
+        });
+      }
+    },
+    onError: (err) => {
+      setStoreScanBanner({
+        type: 'warning',
+        text: extractApiError(err, 'Could not scan additional stores right now.').message,
+      });
+    },
+  });
+
+  const refreshStoresMutation = useMutation({
+    mutationFn: (idOrSlug: string) => refreshProductPrices(idOrSlug),
+    onSuccess: (res) => {
+      updateProductInCache(res.product);
+      setStoreScanBanner({
+        type: res.failedCount > 0 && res.refreshedCount === 0 ? 'warning' : 'success',
+        text: `Refreshed ${res.refreshedCount} live store listing${res.refreshedCount === 1 ? '' : 's'}${res.failedCount > 0 ? ` (${res.failedCount} could not refresh)` : ''}.`,
+      });
+    },
+    onError: (err) => {
+      setStoreScanBanner({
+        type: 'warning',
+        text: extractApiError(err, 'Could not refresh live store prices.').message,
+      });
+    },
+  });
+
+  const { mutate: triggerScanStores } = scanStoresMutation;
+
+  // When arriving from "Compare VS" on a single product with <= 1 store listing, scan Indian stores automatically once
+  useEffect(() => {
+    if (
+      urlIds.length === 1 &&
+      focusedStoreProduct?.id &&
+      focusedVerifiedListings.length <= 1 &&
+      !autoScannedIdsRef.current.has(focusedStoreProduct.id)
+    ) {
+      autoScannedIdsRef.current.add(focusedStoreProduct.id);
+      triggerScanStores(focusedStoreProduct.slug || focusedStoreProduct.id);
+    }
+  }, [
+    urlIds.length,
+    focusedStoreProduct?.id,
+    focusedStoreProduct?.slug,
+    focusedVerifiedListings.length,
+    triggerScanStores,
+  ]);
+
+  // Suggest competing products in the same category when comparing a single product
+  const { data: similarPeersData } = useQuery({
+    queryKey: ['compare-peers', focusedStoreProduct?.category || '', focusedStoreProduct?.id || ''],
+    queryFn: () =>
+      fetchProducts({
+        category: focusedStoreProduct!.category || undefined,
+        limit: 8,
+        sort: 'popular',
+      }),
+    enabled: Boolean(products.length === 1 && focusedStoreProduct?.category),
+    staleTime: 60_000,
+  });
+
+  const similarPeers = useMemo(
+    () =>
+      (similarPeersData?.products || [])
+        .filter((p) => p.id !== focusedStoreProduct?.id)
+        .slice(0, 4),
+    [similarPeersData, focusedStoreProduct?.id]
+  );
 
   // Picker search (tracked + live Serper)
   const { data: pickerTracked, isFetching: pickerTrackedLoading } = useQuery({
@@ -463,6 +613,178 @@ export default function CompareProducts() {
             })}
           </div>
 
+          {/* All-Store Price Comparison for Same Product */}
+          {focusedStoreProduct && (
+            <section className="bg-surface border border-border rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800 mb-2">
+                    <Store className="w-3.5 h-3.5" />
+                    <span>All Store Price Comparison</span>
+                  </div>
+                  <h2 className="text-xl font-bold text-text-primary">
+                    {focusedStoreProduct.title} Across All Stores ({focusedVerifiedListings.length})
+                  </h2>
+                  <p className="text-xs sm:text-sm text-text-secondary mt-0.5">
+                    {focusedCheapestOffer && focusedHighestOffer && focusedStoreSavings > 0
+                      ? `Lowest on ${focusedCheapestOffer.store} (${formatInr(focusedCheapestOffer.price)}) vs ${focusedHighestOffer.store} (${formatInr(focusedHighestOffer.price)}) — Save ${formatInr(focusedStoreSavings)}`
+                      : focusedCheapestOffer
+                        ? `Best verified price: ${formatInr(focusedCheapestOffer.price)} on ${focusedCheapestOffer.store}`
+                        : 'Scan Indian retailers below to compare prices across stores'}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreScanBanner(null);
+                      scanStoresMutation.mutate(
+                        focusedStoreProduct.slug || focusedStoreProduct.id
+                      );
+                    }}
+                    disabled={scanStoresMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {scanStoresMutation.isPending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Search className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {scanStoresMutation.isPending ? 'Scanning Stores...' : 'Scan All Stores Live'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreScanBanner(null);
+                      refreshStoresMutation.mutate(
+                        focusedStoreProduct.slug || focusedStoreProduct.id
+                      );
+                    }}
+                    disabled={refreshStoresMutation.isPending}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshStoresMutation.isPending ? 'animate-spin' : ''}`}
+                    />
+                    <span>Refresh Prices</span>
+                  </button>
+                </div>
+              </div>
+
+              {products.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-xs font-medium text-text-secondary">
+                    Showing stores for:
+                  </span>
+                  {products.map((prod) => {
+                    const count = getVerifiedListings(
+                      prod.listings || [],
+                      prod.currentBestPrice
+                    ).length;
+                    const active = prod.id === focusedStoreProduct.id;
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        onClick={() => {
+                          setStoreScanBanner(null);
+                          setSelectedStoreProductId(prod.id);
+                        }}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-background text-text-secondary border-border hover:border-emerald-300 hover:text-text-primary'
+                        }`}
+                      >
+                        {prod.brand ? `${prod.brand} ` : ''}
+                        {prod.title.slice(0, 28)}
+                        {prod.title.length > 28 ? '…' : ''} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {storeScanBanner && (
+                <div
+                  className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
+                    storeScanBanner.type === 'success'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-amber-200 bg-amber-50 text-amber-800'
+                  }`}
+                >
+                  {storeScanBanner.text}
+                </div>
+              )}
+
+              <MarketplaceTable
+                stores={focusedStoreProduct.listings || []}
+                bestPrice={focusedStoreProduct.currentBestPrice}
+                productTitle={focusedStoreProduct.title}
+                productUrl={
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/product/${focusedStoreProduct.slug || focusedStoreProduct.id}`
+                    : undefined
+                }
+              />
+            </section>
+          )}
+
+          {/* Quick Add Competing Models when only 1 product is selected via Compare VS */}
+          {products.length === 1 && similarPeers.length > 0 && (
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-950">
+                    Want to Compare Against Another {focusedStoreProduct?.category}?
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Add any competing model below for side-by-side spec &amp; store comparison
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickerError('');
+                    setPickerOpen(true);
+                  }}
+                  className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  Search all products →
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {similarPeers.map((peer) => (
+                  <button
+                    key={peer.id}
+                    type="button"
+                    onClick={() => handleAddTracked(peer)}
+                    className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-left hover:border-emerald-400 hover:bg-emerald-50/30 transition-colors cursor-pointer"
+                  >
+                    <div className="h-11 w-11 rounded-lg border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0">
+                      <ProductImage
+                        src={peer.image}
+                        alt={peer.title}
+                        className="h-full w-full object-contain mix-blend-multiply"
+                        iconClassName="w-5 h-5 text-slate-300"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 line-clamp-1">{peer.title}</p>
+                      <p className="text-xs font-bold text-emerald-700 mt-0.5">
+                        {formatInr(peer.currentBestPrice)} · + VS
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Comparison Matrix */}
           <div className="bg-surface border border-border rounded-2xl overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
@@ -499,6 +821,54 @@ export default function CompareProducts() {
                               </span>
                             )}
                           </div>
+                        </td>
+                      );
+                    })}
+                  </tr>
+
+                  <tr className="border-b border-border">
+                    <td className="px-5 py-3.5 font-semibold text-text-primary align-top">
+                      All Store Prices
+                    </td>
+                    {products.map((p) => {
+                      const storeOffers = getVerifiedListings(
+                        p.listings || [],
+                        p.currentBestPrice
+                      ).sort(
+                        (a, b) =>
+                          Number(a.inStock === false) - Number(b.inStock === false) ||
+                          a.price - b.price
+                      );
+                      const cheapestInStock =
+                        storeOffers.find((l) => l.inStock !== false)?.price ?? 0;
+                      return (
+                        <td key={p.id} className="px-5 py-3.5 align-top">
+                          {storeOffers.length === 0 ? (
+                            <span className="text-xs text-text-secondary">—</span>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {storeOffers.map((offer, i) => {
+                                const isCheapest =
+                                  offer.inStock !== false && offer.price === cheapestInStock;
+                                return (
+                                  <a
+                                    key={offer.id || offer.url || `${offer.store}-${i}`}
+                                    href={offer.affiliateUrl || offer.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${
+                                      isCheapest
+                                        ? 'border-emerald-300 bg-emerald-50 font-semibold text-emerald-800'
+                                        : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'
+                                    }`}
+                                  >
+                                    <span>{offer.store}:</span>
+                                    <span className="font-bold">{formatInr(offer.price)}</span>
+                                  </a>
+                                );
+                              })}
+                            </div>
+                          )}
                         </td>
                       );
                     })}
