@@ -2,10 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Building2,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   ExternalLink,
+  Heart,
   Loader2,
   MapPin,
   MessageCircle,
@@ -32,6 +35,7 @@ import type {
   FoodCartCompareResponse,
   FoodCartInput,
   FoodVenueType,
+  NearbyPlatformVenue,
   NearbyRestaurant,
 } from '../types/food';
 
@@ -43,7 +47,18 @@ const QUICK_AREAS = [
   'FC Road, Pune',
 ];
 
-const QUICK_DISHES = ['Biryani', 'Pizza', 'North Indian', 'Burgers', 'South Indian', 'Chinese'];
+const QUICK_CRAVINGS = ['Biryani', 'Pizza', 'Burger', 'Dosa', 'Noodles', 'Dessert'];
+
+const PLATFORM_META: Record<
+  'Swiggy' | 'Zomato' | 'Magicpin',
+  { dotClass: string; badgeText: string }
+> = {
+  Swiggy: { dotClass: 'bg-orange-500', badgeText: 'Swiggy' },
+  Zomato: { dotClass: 'bg-rose-600', badgeText: 'Zomato' },
+  Magicpin: { dotClass: 'bg-violet-600', badgeText: 'Magicpin' },
+};
+
+type SortMode = 'best-price' | 'nearby' | 'top-rated' | 'saved';
 
 interface EditableDishRow {
   id: string;
@@ -66,6 +81,8 @@ interface PlatformFeesState {
 
 type PlatformFeeMap = Record<'Zomato' | 'Swiggy' | 'Magicpin', PlatformFeesState>;
 
+const SAVED_STORAGE_KEY = 'compario_saved_food_venues';
+
 declare global {
   interface Window {
     __COMPARIO_EXTENSION_CARTS__?: FoodCartInput[];
@@ -74,6 +91,17 @@ declare global {
 
 function formatInr(val: number) {
   return `₹${Math.round(Number(val || 0)).toLocaleString('en-IN')}`;
+}
+
+function loadSavedVenues(): string[] {
+  try {
+    const raw = localStorage.getItem(SAVED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 function localCompareFallback(carts: FoodCartInput[]): FoodCartCompareResponse {
@@ -179,11 +207,18 @@ export default function FoodCompare() {
   const [dishInput, setDishInput] = useState('');
   const [areaInput, setAreaInput] = useState('Connaught Place, New Delhi');
   const [venueType, setVenueType] = useState<FoodVenueType>('all');
+  const [sortMode, setSortMode] = useState<SortMode>('best-price');
+  const [showAllPlaces, setShowAllPlaces] = useState(false);
+  const [savedVenueIds, setSavedVenueIds] = useState<string[]>(loadSavedVenues);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState('');
   const [locationBannerDismissed, setLocationBannerDismissed] = useState(false);
   const autoGeoCheckedRef = useRef(false);
+  const breakdownRef = useRef<HTMLDivElement>(null);
+
   const [submittedSearch, setSubmittedSearch] = useState<{
     area: string;
     query: string;
@@ -248,7 +283,6 @@ export default function FoodCompare() {
     },
   });
 
-  // Listen for live Zomato/Swiggy carts synced from Compario Chrome Extension
   useEffect(() => {
     const syncFromWindow = () => {
       if (Array.isArray(window.__COMPARIO_EXTENSION_CARTS__)) {
@@ -273,6 +307,18 @@ export default function FoodCompare() {
     window.addEventListener('compario-extension-carts', handler);
     return () => window.removeEventListener('compario-extension-carts', handler);
   }, []);
+
+  const toggleSaveVenue = (id: string) => {
+    setSavedVenueIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id];
+      try {
+        localStorage.setItem(SAVED_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore quota errors
+      }
+      return next;
+    });
+  };
 
   const nearbyQuery = useQuery({
     queryKey: [
@@ -318,13 +364,13 @@ export default function FoodCompare() {
   const compareNearbyQuery = useQuery({
     queryKey: [
       'food-compare-nearby',
-      restaurants.slice(0, 5).map((r) => r.id).join('|'),
+      restaurants.slice(0, 8).map((r) => r.id).join('|'),
       resolvedSearchArea,
       submittedSearch.query,
     ],
     queryFn: () =>
       compareNearbyPlatformsApi({
-        restaurants: restaurants.slice(0, 5).map((r) => ({
+        restaurants: restaurants.slice(0, 8).map((r) => ({
           id: r.id,
           name: r.name,
           address: r.address,
@@ -335,12 +381,21 @@ export default function FoodCompare() {
         })),
         area: resolvedSearchArea,
         dish: submittedSearch.query,
-        limit: 5,
+        limit: 8,
       }),
     enabled: restaurants.length > 0,
     staleTime: 15 * 60 * 1000,
     retry: false,
   });
+
+  const venueCompareMap = useMemo(() => {
+    const map = new Map<string, NearbyPlatformVenue>();
+    for (const v of compareNearbyQuery.data?.venues || []) {
+      map.set(v.id, v);
+      map.set(v.name, v);
+    }
+    return map;
+  }, [compareNearbyQuery.data]);
 
   const platformsQuery = useQuery({
     queryKey: [
@@ -394,7 +449,6 @@ export default function FoodCompare() {
     );
   }, [dishInput]);
 
-  // Silently auto-detect GPS on mount only if permission was already granted
   useEffect(() => {
     if (autoGeoCheckedRef.current) return;
     autoGeoCheckedRef.current = true;
@@ -412,14 +466,14 @@ export default function FoodCompare() {
               setSubmittedSearch((prev) => ({ ...prev, area: '', lat, lng }));
             },
             () => {
-              // Ignore silent background failure; user still has manual prompt
+              // Ignore silent background failure
             },
             { enableHighAccuracy: true, timeout: 8000 }
           );
         }
       })
       .catch(() => {
-        // Permissions API unsupported
+        // Ignore unsupported permissions query
       });
   }, []);
 
@@ -427,6 +481,7 @@ export default function FoodCompare() {
     e.preventDefault();
     setGeoError('');
     setSelectedRestaurant(null);
+    setShowAllPlaces(false);
     const trimmedArea = areaInput.trim();
     const useCoords = !trimmedArea && coords ? coords : null;
     setSubmittedSearch({
@@ -437,6 +492,62 @@ export default function FoodCompare() {
       lng: useCoords?.lng ?? null,
     });
   };
+
+  // Sort and filter restaurants cleanly for the 2-column grid
+  const sortedCards = useMemo(() => {
+    const base = showAllPlaces ? restaurants : restaurants.slice(0, 8);
+    const enriched = base.map((rest) => ({
+      rest,
+      compared: venueCompareMap.get(rest.id) || venueCompareMap.get(rest.name) || null,
+    }));
+
+    const filtered =
+      sortMode === 'saved'
+        ? enriched.filter(({ rest }) => savedVenueIds.includes(rest.id))
+        : enriched;
+
+    return [...filtered].sort((a, b) => {
+      if (sortMode === 'nearby') {
+        const da = a.rest.distanceKm ?? 9999;
+        const db = b.rest.distanceKm ?? 9999;
+        if (da !== db) return da - db;
+        return (b.rest.rating || 0) - (a.rest.rating || 0);
+      }
+      if (sortMode === 'top-rated') {
+        const ra = a.rest.rating || 0;
+        const rb = b.rest.rating || 0;
+        if (rb !== ra) return rb - ra;
+        return (b.rest.ratingCount || 0) - (a.rest.ratingCount || 0);
+      }
+      // best-price (default): venues with verified savings & lowest price first
+      const sa = a.compared?.cardComparison?.savingsAmount || 0;
+      const sb = b.compared?.cardComparison?.savingsAmount || 0;
+      if (sb !== sa) return sb - sa;
+      const pa = a.compared?.cardComparison?.cheapestPrice ?? 999999;
+      const pb = b.compared?.cardComparison?.cheapestPrice ?? 999999;
+      if (pa !== pb) return pa - pb;
+      return (b.rest.rating || 0) - (a.rest.rating || 0);
+    });
+  }, [restaurants, showAllPlaces, venueCompareMap, sortMode, savedVenueIds]);
+
+  const lowestVerifiedOffer = useMemo(() => {
+    let best: { price: number; platform: string; restaurant: string; basisLabel: string } | null =
+      null;
+    for (const v of compareNearbyQuery.data?.venues || []) {
+      const cc = v.cardComparison;
+      if (cc?.cheapestPrice && cc.cheapestPlatform) {
+        if (!best || cc.cheapestPrice < best.price) {
+          best = {
+            price: cc.cheapestPrice,
+            platform: cc.cheapestPlatform,
+            restaurant: v.name,
+            basisLabel: cc.basisLabel,
+          };
+        }
+      }
+    }
+    return best;
+  }, [compareNearbyQuery.data]);
 
   const manualCartsPayload = useMemo<FoodCartInput[]>(() => {
     const platforms = ['Zomato', 'Swiggy', 'Magicpin'] as const;
@@ -495,6 +606,91 @@ export default function FoodCompare() {
     if (compareQuery.data) return compareQuery.data;
     return localCompareFallback(activeCartsInput);
   }, [compareQuery.data, activeCartsInput]);
+
+  const activeVenueCardComparison = useMemo(() => {
+    if (!activeRestaurant) return null;
+    return (
+      venueCompareMap.get(activeRestaurant.id)?.cardComparison ||
+      venueCompareMap.get(activeRestaurant.name)?.cardComparison ||
+      null
+    );
+  }, [activeRestaurant, venueCompareMap]);
+
+  const customerSummaryText = useMemo(() => {
+    if (comparisonResult.carts.length > 0 && comparisonResult.cheapest) {
+      const parts = comparisonResult.carts.map((c) => `${c.platform}: ${formatInr(c.finalTotal)}`);
+      return [
+        `Compario Food Comparison — ${activeRestaurant?.name || 'Restaurant'}:`,
+        parts.join(' | '),
+        comparisonResult.savings > 0
+          ? `Best Deal: ${comparisonResult.cheapest.platform} (Save ${formatInr(comparisonResult.savings)})`
+          : `Lowest: ${comparisonResult.cheapest.platform} (${formatInr(comparisonResult.cheapest.finalTotal)})`,
+      ].join('\n');
+    }
+    if (activeVenueCardComparison && activeRestaurant) {
+      const priced = (['Swiggy', 'Zomato', 'Magicpin'] as const)
+        .map((p) => {
+          const slot = activeVenueCardComparison.prices[p];
+          return slot?.price ? `${p}: ${formatInr(slot.price)} (${activeVenueCardComparison.basisLabel})` : null;
+        })
+        .filter(Boolean);
+      if (priced.length > 0) {
+        return [
+          `Compario Live Index — ${activeRestaurant.name}:`,
+          priced.join(' | '),
+          activeVenueCardComparison.savingsAmount > 0
+            ? `Cheapest: ${activeVenueCardComparison.cheapestPlatform} (Save ${formatInr(activeVenueCardComparison.savingsAmount)})`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      }
+    }
+    return '';
+  }, [comparisonResult, activeVenueCardComparison, activeRestaurant]);
+
+  const whatsappShareUrl = customerSummaryText
+    ? `https://wa.me/?text=${encodeURIComponent(customerSummaryText)}`
+    : '';
+
+  const copyCustomerSummary = async () => {
+    if (!customerSummaryText) return;
+    try {
+      await navigator.clipboard.writeText(customerSummaryText);
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      // Ignore clipboard error
+    }
+  };
+
+  const handleOpenBreakdown = (rest: NearbyRestaurant) => {
+    setSelectedRestaurant(rest);
+    // If user hasn't entered dishes yet and this restaurant has indexed dish snippets, prefill top dish
+    const compared = venueCompareMap.get(rest.id) || venueCompareMap.get(rest.name);
+    const hasTypedDishes = dishRows.some(
+      (r) => r.name.trim() || r.zomatoPrice || r.swiggyPrice || r.magicpinPrice
+    );
+    if (!hasTypedDishes && compared?.cardComparison?.basis === 'dish') {
+      const prices = compared.cardComparison.prices;
+      const dishLabel = compared.cardComparison.basisLabel || 'Dish Item';
+      if (prices.Zomato?.price || prices.Swiggy?.price || prices.Magicpin?.price) {
+        setDishRows([
+          {
+            id: `dish-auto-${Date.now()}`,
+            name: dishLabel,
+            qty: 1,
+            zomatoPrice: prices.Zomato?.price ? String(prices.Zomato.price) : '',
+            swiggyPrice: prices.Swiggy?.price ? String(prices.Swiggy.price) : '',
+            magicpinPrice: prices.Magicpin?.price ? String(prices.Magicpin.price) : '',
+          },
+        ]);
+      }
+    }
+    setTimeout(() => {
+      breakdownRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
 
   const updateFeeField = (
     plat: 'Zomato' | 'Swiggy' | 'Magicpin',
@@ -566,39 +762,21 @@ export default function FoodCompare() {
     });
   };
 
-  const whatsappShareUrl = useMemo(() => {
-    if (!comparisonResult.cheapest || comparisonResult.carts.length < 2) return '';
-    const summaryLines = comparisonResult.carts.map(
-      (c) => `${c.platform}: ${formatInr(c.finalTotal)}`
-    );
-    const msg = [
-      `Food Price Comparison${activeRestaurant ? ` for ${activeRestaurant.name}` : ''}:`,
-      ...summaryLines,
-      comparisonResult.savings > 0
-        ? `Best option: ${comparisonResult.cheapest.platform} (Save ${formatInr(comparisonResult.savings)}!)`
-        : '',
-      'Checked via Compario Food Compare',
-    ]
-      .filter(Boolean)
-      .join(' | ');
-    return `https://wa.me/?text=${encodeURIComponent(msg)}`;
-  }, [comparisonResult, activeRestaurant]);
-
   return (
-    <div className="space-y-8 pb-20">
-      {/* Header & Location/Dish Finder */}
-      <section className="bg-surface border border-border rounded-3xl p-6 sm:p-8 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
+    <div className="space-y-6 pb-20">
+      {/* Top Hero: Location + Craving Search */}
+      <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold mb-3">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold mb-2.5">
               <UtensilsCrossed className="w-3.5 h-3.5" />
-              <span>Nearby Food &amp; Platform Comparison</span>
+              <span>Compario Food Price Intelligence</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-text-primary tracking-tight">
-              Compare Hotels &amp; Restaurants Across Zomato, Swiggy &amp; Magicpin
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
+              Compare Nearby Hotels &amp; Restaurants Across Swiggy, Zomato &amp; Magicpin
             </h1>
-            <p className="text-sm text-text-secondary mt-1.5 max-w-3xl">
-              Share your location to discover nearby hotels &amp; restaurants, see overall platform ratings &amp; cost-for-two verdicts (BuyHatke style), and calculate exact checkout savings.
+            <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-3xl">
+              Side-by-side platform prices, cheapest deal highlights, and shareable customer checkout breakdown.
             </p>
           </div>
 
@@ -608,24 +786,24 @@ export default function FoodCompare() {
             className="inline-flex items-center gap-2 self-start lg:self-center rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
           >
             <Puzzle className="w-4 h-4" />
-            <span>BuyHatke-Style Chrome Extension</span>
+            <span>Auto-Sync Swiggy / Zomato Carts</span>
             {showExtensionGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Location Ask / GPS Prompt Banner */}
+        {/* Location Permission Banner */}
         {!coords && !locationBannerDismissed && (
-          <div className="mb-5 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
+          <div className="mb-4 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
               <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700 shrink-0">
                 <Navigation className="w-4 h-4" />
               </div>
               <div>
                 <p className="text-xs sm:text-sm font-bold text-slate-900">
-                  Allow Location for Exact Nearby Hotels &amp; Restaurants
+                  Allow Location for Exact Nearby Restaurants &amp; Hotels
                 </p>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Detect your current street/city automatically, sort venues by distance (km), and rank Zomato vs Swiggy around you.
+                <p className="text-xs text-slate-600">
+                  Auto-detect your street, sort by distance (km), and find the cheapest platform around you.
                 </p>
               </div>
             </div>
@@ -651,47 +829,31 @@ export default function FoodCompare() {
         )}
 
         {showExtensionGuide && (
-          <div className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-5 text-xs text-slate-700 space-y-2">
+          <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs text-slate-700 space-y-2">
             <p className="font-bold text-emerald-900 text-sm flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-700" />
-              Auto-Read Real Zomato &amp; Swiggy Carts (Zero Anti-Bot Blocks)
+              Auto-Read Live Swiggy &amp; Zomato Carts (Just Like BuyHatke)
             </p>
             <p>
-              Because Zomato &amp; Swiggy protect live dish carts behind per-user GPS &amp; login sessions, the included{' '}
-              <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200 font-semibold">C:\Compario\extension</code>{' '}
-              Chrome extension reads your real cart directly inside your open browser tab and syncs it right here:
+              Install the included Chrome Extension (<a href="/downloads/compario-extension.zip" download="compario-extension.zip" className="font-semibold text-emerald-800 underline">Download compario-extension.zip</a> or load unpacked <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">C:\Compario\extension</code> in <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">chrome://extensions</code>) to auto-read dish prices, GST &amp; delivery fees from your open Zomato/Swiggy tabs right here.
             </p>
-            <ol className="list-decimal pl-5 space-y-1 text-slate-700">
-              <li>
-                <a
-                  href="/downloads/compario-extension.zip"
-                  download="compario-extension.zip"
-                  className="font-semibold text-emerald-800 underline hover:text-emerald-950"
-                >
-                  Download compario-extension.zip (Free)
-                </a>{' '}
-                and extract it — or on this PC use <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">C:\Compario\extension</code> directly.
-              </li>
-              <li>Open <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">chrome://extensions</code> in Chrome/Edge and enable <strong>Developer mode</strong>.</li>
-              <li>Click <strong>Load unpacked</strong> and select the extension folder. Open any restaurant on <strong>Zomato</strong> or <strong>Swiggy</strong> (or Amazon/Flipkart) to compare live!</li>
-            </ol>
           </div>
         )}
 
         <form onSubmit={handleSearchSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-3">
           <div className="md:col-span-5 relative">
-            <Search className="w-4 h-4 text-text-secondary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={dishInput}
               onChange={(e) => setDishInput(e.target.value)}
-              placeholder="Dish, cuisine, or restaurant (e.g. Biryani, Pizza, Haldiram)"
-              className="w-full pl-10 pr-4 py-3 rounded-xl border border-border bg-background text-sm text-text-primary focus:bg-surface focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
+              placeholder="Search dish or restaurant (e.g. Biryani, Pizza, Dosa)..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 text-sm text-slate-900 focus:bg-white focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
             />
           </div>
 
           <div className="md:col-span-4 relative">
-            <MapPin className="w-4 h-4 text-text-secondary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={areaInput}
@@ -699,8 +861,8 @@ export default function FoodCompare() {
                 setAreaInput(e.target.value);
                 if (e.target.value.trim()) setCoords(null);
               }}
-              placeholder="Area, city, or pincode (e.g. Sector 18 Noida)"
-              className="w-full pl-10 pr-4 py-3 rounded-xl border border-border bg-background text-sm text-text-primary focus:bg-surface focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
+              placeholder="Area or city (e.g. Sector 18 Noida)"
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 text-sm text-slate-900 focus:bg-white focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
             />
           </div>
 
@@ -709,8 +871,8 @@ export default function FoodCompare() {
               type="button"
               onClick={handleUseGps}
               disabled={geoLoading}
-              title="Use my current GPS location"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-xl border border-border bg-background hover:border-emerald-400 text-xs font-semibold text-text-primary transition-colors cursor-pointer shrink-0 disabled:opacity-60"
+              title="Detect GPS location"
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-emerald-400 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-60"
             >
               {geoLoading ? <Loader2 className="w-4 h-4 animate-spin text-emerald-700" /> : <Navigation className="w-4 h-4 text-emerald-700" />}
               <span>GPS</span>
@@ -719,456 +881,512 @@ export default function FoodCompare() {
             <button
               type="submit"
               disabled={nearbyQuery.isFetching}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
             >
-              {nearbyQuery.isFetching ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Searching...</span>
-                </>
-              ) : (
-                <span>Find Restaurants</span>
-              )}
+              {nearbyQuery.isFetching ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Find Deals</span>}
             </button>
           </div>
         </form>
 
-        {geoError && (
-          <p className="mt-2.5 text-xs text-red-600 font-medium">{geoError}</p>
-        )}
+        {geoError && <p className="mt-2 text-xs text-red-600 font-medium">{geoError}</p>}
 
-        {coords && (
-          <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-medium text-emerald-800">
-            <Navigation className="w-3 h-3" />
-            <span>GPS active ({coords.lat.toFixed(3)}, {coords.lng.toFixed(3)}) — sorted by distance</span>
+        {/* Quick Craving Pills + Venue Type + Areas */}
+        <div className="mt-4 flex flex-col gap-2.5 border-t border-slate-100 pt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+              Cravings:
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDishInput('');
+                setSelectedRestaurant(null);
+                setSubmittedSearch((prev) => ({ ...prev, query: '' }));
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                submittedSearch.query === ''
+                  ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
+              }`}
+            >
+              Everything Nearby
+            </button>
+            {QUICK_CRAVINGS.map((craving) => (
+              <button
+                key={craving}
+                type="button"
+                onClick={() => {
+                  setDishInput(craving);
+                  setSelectedRestaurant(null);
+                  setSubmittedSearch((prev) => ({ ...prev, query: craving }));
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  submittedSearch.query.toLowerCase() === craving.toLowerCase()
+                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
+                    : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:text-emerald-800'
+                }`}
+              >
+                {craving}
+              </button>
+            ))}
           </div>
-        )}
 
-        {/* Venue Type Tabs + Quick presets */}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-text-secondary mr-1">
-            Show:
-          </span>
-          {(
-            [
-              ['all', 'All (Hotels & Restaurants)'],
-              ['restaurants', 'Restaurants & Cafes'],
-              ['hotels', 'Hotels & Dining'],
-            ] as const
-          ).map(([typeVal, label]) => (
-            <button
-              key={typeVal}
-              type="button"
-              onClick={() => {
-                setVenueType(typeVal);
-                setSelectedRestaurant(null);
-                setSubmittedSearch((prev) => ({ ...prev, venueType: typeVal }));
-              }}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                submittedSearch.venueType === typeVal
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-background text-text-secondary border-border hover:border-slate-300 hover:text-text-primary'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                Show:
+              </span>
+              {(
+                [
+                  ['all', 'All (Hotels & Restaurants)'],
+                  ['restaurants', 'Restaurants & Cafes'],
+                  ['hotels', 'Hotels & Dining'],
+                ] as const
+              ).map(([typeVal, label]) => (
+                <button
+                  key={typeVal}
+                  type="button"
+                  onClick={() => {
+                    setVenueType(typeVal);
+                    setSelectedRestaurant(null);
+                    setSubmittedSearch((prev) => ({ ...prev, venueType: typeVal }));
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    submittedSearch.venueType === typeVal
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
 
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-text-secondary mr-1">
-            Areas:
-          </span>
-          {QUICK_AREAS.map((area) => (
-            <button
-              key={area}
-              type="button"
-              onClick={() => {
-                setCoords(null);
-                setAreaInput(area);
-                setSelectedRestaurant(null);
-                setSubmittedSearch((prev) => ({
-                  ...prev,
-                  area,
-                  query: dishInput.trim(),
-                  lat: null,
-                  lng: null,
-                }));
-              }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                submittedSearch.area === area
-                  ? 'bg-emerald-700 text-white border-emerald-700'
-                  : 'bg-background text-text-secondary border-border hover:border-emerald-300 hover:text-text-primary'
-              }`}
-            >
-              {area}
-            </button>
-          ))}
-        </div>
-
-        <div className="mt-2.5 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-text-secondary mr-1">
-            Cravings:
-          </span>
-          {QUICK_DISHES.map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => {
-                setDishInput(d);
-                setSelectedRestaurant(null);
-                setSubmittedSearch((prev) => ({ ...prev, query: d }));
-              }}
-              className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                submittedSearch.query === d
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-background text-text-secondary border-border hover:border-slate-300 hover:text-text-primary'
-              }`}
-            >
-              {d}
-            </button>
-          ))}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {QUICK_AREAS.map((area) => (
+                <button
+                  key={area}
+                  type="button"
+                  onClick={() => {
+                    setCoords(null);
+                    setAreaInput(area);
+                    setSelectedRestaurant(null);
+                    setSubmittedSearch((prev) => ({
+                      ...prev,
+                      area,
+                      query: dishInput.trim(),
+                      lat: null,
+                      lng: null,
+                    }));
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                    submittedSearch.area === area && !coords
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-semibold'
+                      : 'bg-white text-slate-500 border-slate-200 hover:border-emerald-200 hover:text-slate-800'
+                  }`}
+                >
+                  {area.split(',')[0]}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* Synced Extension Banner if carts present */}
+      {/* Extension Cart Sync Notice */}
       {extensionCarts.length > 0 && (
-        <section className="rounded-2xl border border-emerald-300 bg-emerald-50/80 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="rounded-2xl border border-emerald-300 bg-emerald-50/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
               <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-              <span>Live Carts Synced from Compario Chrome Extension ({extensionCarts.length} platforms)</span>
+              <span>Live Carts Synced from Extension ({extensionCarts.length} platforms)</span>
             </div>
-            <p className="text-xs text-emerald-800 mt-1">
+            <p className="text-xs text-emerald-800 mt-0.5">
               {extensionCarts
-                .map((c) => `${c.platform}${c.restaurantName ? ` (${c.restaurantName})` : ''}: ${formatInr(c.finalTotal || c.itemSubtotal || 0)}`)
-                .join('  •  ')}
+                .map((c) => `${c.platform}: ${formatInr(c.finalTotal || c.itemSubtotal || 0)}`)
+                .join(' · ')}
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setUseExtensionCarts((v) => !v)}
-              className="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors cursor-pointer"
-            >
-              {useExtensionCarts ? 'Using Live Extension Carts ✓' : 'Load Extension Carts'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setUseExtensionCarts((v) => !v)}
+            className="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors cursor-pointer self-start sm:self-center"
+          >
+            {useExtensionCarts ? 'Using Synced Carts ✓' : 'Load Synced Carts'}
+          </button>
         </section>
       )}
 
-      {/* BuyHatke-Style Overall Area Platform Leaderboard */}
-      {(compareNearbyQuery.isLoading || (compareNearbyQuery.data && compareNearbyQuery.data.checkedCount > 0)) && (
-        <section className="bg-surface border border-border rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <TrendingDown className="w-4 h-4 text-emerald-700" />
-                <h2 className="text-base sm:text-lg font-bold text-text-primary">
-                  Overall Platform Comparison Around {nearbyQuery.data?.area || submittedSearch.area || 'You'}
-                </h2>
-              </div>
-              <p className="text-xs text-text-secondary mt-0.5">
-                {compareNearbyQuery.isLoading
-                  ? 'Scanning Zomato, Swiggy, Magicpin & EatSure across your top nearby hotels & restaurants...'
-                  : compareNearbyQuery.data?.recommendedPlatform
-                    ? `Winner: ${compareNearbyQuery.data.recommendedPlatform.platform} — ${compareNearbyQuery.data.recommendedPlatform.reason}`
-                    : `Scanned top ${compareNearbyQuery.data?.checkedCount || 0} nearby venues`}
-              </p>
-            </div>
-            {compareNearbyQuery.data?.recommendedPlatform && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-800 self-start sm:self-center shrink-0">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                Best Overall: {compareNearbyQuery.data.recommendedPlatform.platform}
-              </span>
-            )}
-          </div>
+      {/* Summary + Sort Bar (Screenshot Top Strip) */}
+      <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
+        <div className="text-xs sm:text-sm text-slate-700 font-medium">
+          {nearbyQuery.isLoading ? (
+            <span className="inline-flex items-center gap-2 text-slate-600">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
+              Finding nearby hotels &amp; restaurants...
+            </span>
+          ) : (
+            <span>
+              <strong className="text-slate-950">{restaurants.length}</strong> places around{' '}
+              <strong className="text-slate-950">
+                {nearbyQuery.data?.area || submittedSearch.area || 'you'}
+              </strong>
+              {lowestVerifiedOffer ? (
+                <>
+                  {' · Lowest indexed: '}
+                  <strong className="text-emerald-700">
+                    {formatInr(lowestVerifiedOffer.price)}
+                  </strong>{' '}
+                  <span className="text-slate-500">({lowestVerifiedOffer.basisLabel})</span> on{' '}
+                  <strong className="text-slate-900">{lowestVerifiedOffer.platform}</strong> at{' '}
+                  <strong className="text-slate-900">{lowestVerifiedOffer.restaurant}</strong>
+                </>
+              ) : compareNearbyQuery.isLoading ? (
+                <span className="text-emerald-700 font-medium">
+                  {' · Scanning Swiggy, Zomato & Magicpin prices...'}
+                </span>
+              ) : (
+                <span className="text-slate-500"> · Compare Swiggy, Zomato &amp; Magicpin below</span>
+              )}
+            </span>
+          )}
+        </div>
 
-          {compareNearbyQuery.isLoading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {[1, 2, 3, 4].map((idx) => (
-                <div key={idx} className="h-20 rounded-2xl border border-border bg-background animate-pulse" />
-              ))}
-            </div>
-          ) : compareNearbyQuery.data ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {compareNearbyQuery.data.overallPlatforms.slice(0, 4).map((plat, idx) => (
-                <div
-                  key={plat.platform}
-                  className={`rounded-2xl border p-3.5 ${
-                    idx === 0
-                      ? 'border-emerald-300 bg-emerald-50/50'
-                      : 'border-border bg-background/60'
+        <div className="flex flex-wrap items-center gap-1 rounded-full border border-slate-200 bg-slate-100/80 p-1 self-start md:self-auto shrink-0">
+          {(
+            [
+              ['best-price', 'Best price', TrendingDown],
+              ['nearby', 'Nearby', MapPin],
+              ['top-rated', 'Top rated', Star],
+              ...(savedVenueIds.length > 0
+                ? ([['saved', `Saved (${savedVenueIds.length})`, Heart]] as const)
+                : []),
+            ] as const
+          ).map(([mode, label, Icon]) => {
+            const active = sortMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setSortMode(mode)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                  active
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-950'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2-Column Food Comparison Grid (Matching Screenshot Layout in Clean Light Emerald Theme) */}
+      {nearbyQuery.isLoading ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {[1, 2, 3, 4].map((idx) => (
+            <div
+              key={idx}
+              className="h-56 rounded-2xl border border-slate-200 bg-white p-5 animate-pulse"
+            />
+          ))}
+        </div>
+      ) : nearbyQuery.isError ? (
+        <div className="rounded-2xl border border-red-200 bg-white p-6 text-sm text-red-700">
+          {extractApiError(nearbyQuery.error, 'Could not fetch nearby hotels & restaurants.').message}
+        </div>
+      ) : sortedCards.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+          No matching hotels or restaurants found. Try another craving, city, or reset filters.
+        </div>
+      ) : (
+        <section className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {sortedCards.map(({ rest, compared }, cardIdx) => {
+              const cc = compared?.cardComparison;
+              const isOverallCheapest =
+                Boolean(lowestVerifiedOffer) &&
+                cc?.cheapestPrice === lowestVerifiedOffer?.price &&
+                rest.name === lowestVerifiedOffer?.restaurant;
+              const isSaved = savedVenueIds.includes(rest.id);
+              const isActive = activeRestaurant?.id === rest.id;
+              const hasComparedRow = Boolean(compared);
+              const isScanningThisCard = compareNearbyQuery.isLoading && !compared && cardIdx < 8;
+
+              return (
+                <article
+                  key={rest.id}
+                  className={`relative flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-sm transition-all ${
+                    isActive
+                      ? 'border-emerald-500 ring-2 ring-emerald-500/15 shadow-md'
+                      : 'border-slate-200 hover:border-emerald-300 hover:shadow-md'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <LogoBadge src={getStoreLogo(plat.platform)} alt={plat.platform} size="sm" />
-                      <span className="font-bold text-xs sm:text-sm text-text-primary truncate">
-                        {plat.platform}
-                      </span>
-                    </div>
-                    {idx === 0 && (
-                      <span className="rounded-full bg-emerald-700 text-white text-[9px] font-bold px-2 py-0.5 shrink-0">
-                        TOP
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-2.5 flex items-baseline justify-between text-xs">
-                    <span className="text-text-secondary">
-                      {plat.verifiedCount}/{plat.totalChecked} indexed
+                  {(isOverallCheapest || (cc?.savingsAmount || 0) > 0) && (
+                    <span className="absolute -top-2.5 left-4 inline-flex items-center gap-1 rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm">
+                      <Sparkles className="w-3 h-3" />
+                      {isOverallCheapest ? 'Cheapest Nearby' : `Save ${formatInr(cc!.savingsAmount)}`}
                     </span>
-                    {plat.avgRating !== null && (
-                      <span className="font-bold text-amber-700">{plat.avgRating.toFixed(1)}★</span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-[11px] font-semibold text-text-primary">
-                    {plat.avgCostForTwo
-                      ? `Avg ${formatInr(plat.avgCostForTwo)} for two`
-                      : plat.dishSnippetCount > 0
-                        ? `${plat.dishSnippetCount} live dish prices`
-                        : 'Live search verified'}
-                    {plat.cheapestWins > 0 ? ` · ${plat.cheapestWins} cheapest` : ''}
-                  </p>
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </section>
-      )}
+                  )}
 
-      {/* Main 2-Column Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Real Nearby Restaurants */}
-        <section className="lg:col-span-5 space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <div>
-              <h2 className="text-lg font-bold text-text-primary">
-                Nearby Hotels &amp; Restaurants
-              </h2>
-              <p className="text-xs text-text-secondary">
-                Real Google Places listings in {nearbyQuery.data?.area || submittedSearch.area || 'your area'}
-                {nearbyQuery.data?.cached ? ' · cached' : ''}
-              </p>
-            </div>
-            {restaurants.length > 0 && (
-              <span className="text-xs font-semibold bg-surface border border-border px-2.5 py-1 rounded-full text-text-secondary">
-                {restaurants.length} found
-              </span>
-            )}
-          </div>
+                  {/* Card Header */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border ${
+                          rest.venueKind === 'Hotel'
+                            ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        }`}
+                      >
+                        {rest.venueKind === 'Hotel' ? (
+                          <Building2 className="w-6 h-6" />
+                        ) : (
+                          <UtensilsCrossed className="w-6 h-6" />
+                        )}
+                      </div>
 
-          {nearbyQuery.isLoading ? (
-            <div className="bg-surface border border-border rounded-2xl p-10 text-center">
-              <Loader2 className="w-8 h-8 animate-spin text-emerald-700 mx-auto mb-3" />
-              <p className="text-sm font-semibold text-text-primary">Finding real restaurants near you...</p>
-            </div>
-          ) : nearbyQuery.isError ? (
-            <div className="bg-surface border border-red-200 rounded-2xl p-6 text-xs text-red-700">
-              {extractApiError(nearbyQuery.error, 'Could not fetch nearby restaurants.').message}
-            </div>
-          ) : restaurants.length === 0 ? (
-            <div className="bg-surface border border-border rounded-2xl p-8 text-center text-sm text-text-secondary">
-              No restaurants found for that filter. Try another area or broader dish keyword.
-            </div>
-          ) : (
-            <div className="space-y-3 max-h-[820px] overflow-y-auto pr-1">
-              {restaurants.map((rest) => {
-                const isSelected = activeRestaurant?.id === rest.id;
-                return (
-                  <div
-                    key={rest.id}
-                    onClick={() => setSelectedRestaurant(rest)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelectedRestaurant(rest);
-                      }
-                    }}
-                    className={`w-full text-left rounded-2xl border p-4 transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-emerald-50/60 border-emerald-500 shadow-sm'
-                        : 'bg-surface border-border hover:border-emerald-300'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <h3 className="font-bold text-text-primary text-sm sm:text-base">
-                            {rest.name}
-                          </h3>
+                          <h3 className="font-bold text-base text-slate-950 truncate">{rest.name}</h3>
                           {rest.venueKind === 'Hotel' && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                              <Building2 className="w-2.5 h-2.5" />
+                            <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
                               Hotel
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-emerald-700 font-medium mt-0.5">
-                          {rest.category}
-                          {rest.priceLevel ? ` · ${rest.priceLevel}` : ''}
-                          {rest.distanceKm !== null ? ` · ${rest.distanceKm} km away` : ''}
-                        </p>
-                      </div>
-                      {rest.rating !== null && (
-                        <div className="inline-flex items-center gap-1 rounded-lg bg-amber-50 border border-amber-200 px-2 py-1 text-xs font-bold text-amber-800 shrink-0">
-                          <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
-                          <span>{rest.rating.toFixed(1)}</span>
-                          {rest.ratingCount !== null && (
-                            <span className="font-normal text-[10px] text-amber-700">
-                              ({rest.ratingCount > 999 ? `${(rest.ratingCount / 1000).toFixed(1)}k` : rest.ratingCount})
+
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                          {rest.rating !== null && (
+                            <span className="inline-flex items-center gap-1 font-bold text-amber-700">
+                              <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-500" />
+                              {rest.rating.toFixed(1)}
                             </span>
                           )}
+                          {rest.distanceKm !== null && (
+                            <span>· {rest.distanceKm} km</span>
+                          )}
+                          {rest.category && (
+                            <span className="text-slate-500 truncate">· {rest.category}</span>
+                          )}
                         </div>
-                      )}
+
+                        <p className="mt-1 text-xs font-medium text-emerald-800 truncate">
+                          {cc?.featuredDish
+                            ? `Indexed item: ${cc.featuredDish}`
+                            : rest.priceLevel
+                              ? `Price range: ${rest.priceLevel}`
+                              : rest.address}
+                        </p>
+                      </div>
                     </div>
-                    {rest.address && (
-                      <p className="text-xs text-text-secondary mt-2 line-clamp-2">{rest.address}</p>
-                    )}
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className={isSelected ? 'font-semibold text-emerald-800' : 'text-text-secondary'}>
-                        {isSelected ? 'Selected for comparison →' : 'Click to inspect platforms'}
-                      </span>
-                      {rest.platformSearchUrls && (
-                        <div
-                          className="flex flex-wrap items-center gap-1.5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {(['Zomato', 'Swiggy', 'Magicpin'] as const).map((pName) => (
-                            <a
-                              key={pName}
-                              href={rest.platformSearchUrls![pName]}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="rounded-md border border-border bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-emerald-400 hover:text-emerald-800"
-                            >
-                              {pName}
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleSaveVenue(rest.id)}
+                      aria-label={isSaved ? 'Remove from saved' : 'Save restaurant'}
+                      className={`rounded-full p-2 transition-colors cursor-pointer shrink-0 ${
+                        isSaved
+                          ? 'bg-rose-50 text-rose-600'
+                          : 'text-slate-400 hover:bg-slate-100 hover:text-rose-500'
+                      }`}
+                    >
+                      <Heart className={`w-4 h-4 ${isSaved ? 'fill-rose-500 text-rose-500' : ''}`} />
+                    </button>
                   </div>
-                );
-              })}
+
+                  {/* 3 Side-by-Side Platform Tiles Inside Card */}
+                  <div className="mt-4 grid grid-cols-3 gap-2.5">
+                    {(['Swiggy', 'Zomato', 'Magicpin'] as const).map((platName) => {
+                      const slot = cc?.prices?.[platName];
+                      const meta = PLATFORM_META[platName];
+                      const fallbackUrl = rest.platformSearchUrls?.[platName] || '#';
+                      const targetUrl = slot?.url || fallbackUrl;
+                      const isCheapestSlot =
+                        Boolean(slot?.price) &&
+                        cc?.cheapestPlatform === platName &&
+                        (cc?.highestPrice !== cc?.cheapestPrice || Boolean(slot?.price));
+
+                      return (
+                        <a
+                          key={platName}
+                          href={targetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`group rounded-xl border p-2.5 text-center transition-all flex flex-col justify-between min-h-[76px] ${
+                            isCheapestSlot
+                              ? 'border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500/20'
+                              : 'border-slate-200 bg-slate-50/60 hover:border-emerald-300 hover:bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center justify-center gap-1.5">
+                            <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
+                            <span className="text-[11px] font-semibold text-slate-700">{meta.badgeText}</span>
+                            <ExternalLink className="w-2.5 h-2.5 text-slate-400 group-hover:text-emerald-700" />
+                          </div>
+
+                          {isScanningThisCard ? (
+                            <div className="mt-2 h-4 w-12 mx-auto rounded bg-slate-200 animate-pulse" />
+                          ) : slot?.price ? (
+                            <div className="mt-1">
+                              <p
+                                className={`text-base font-bold tabular-nums leading-tight ${
+                                  isCheapestSlot ? 'text-emerald-800' : 'text-slate-950'
+                                }`}
+                              >
+                                {formatInr(slot.price)}
+                              </p>
+                              <p className="text-[9px] font-semibold uppercase tracking-wide mt-0.5 text-emerald-700">
+                                {isCheapestSlot
+                                  ? 'CHEAPEST'
+                                  : slot.label || (cc?.basis === 'cost_for_two' ? 'for two' : 'indexed')}
+                              </p>
+                            </div>
+                          ) : hasComparedRow && slot?.rating ? (
+                            <div className="mt-1">
+                              <p className="text-xs font-bold text-amber-700">
+                                {slot.rating.toFixed(1)}★
+                              </p>
+                              <p className="text-[10px] font-medium text-emerald-700">Check ₹ ↗</p>
+                            </div>
+                          ) : (
+                            <div className="mt-1.5">
+                              <p className="text-[11px] font-semibold text-emerald-700 group-hover:underline">
+                                Check live ↗
+                              </p>
+                            </div>
+                          )}
+                        </a>
+                      );
+                    })}
+                  </div>
+
+                  {/* Card Footer */}
+                  <div className="mt-4 flex items-center justify-between gap-3 pt-1">
+                    <div className="text-xs font-bold">
+                      {cc && cc.savingsAmount > 0 ? (
+                        <span className="text-emerald-700">
+                          Save {formatInr(cc.savingsAmount)} here
+                        </span>
+                      ) : cc?.cheapestPrice ? (
+                        <span className="text-slate-700">
+                          Lowest: {formatInr(cc.cheapestPrice)} on {cc.cheapestPlatform}
+                        </span>
+                      ) : (
+                        <span className="text-slate-500 font-medium">Open breakdown to calculate bill</span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenBreakdown(rest)}
+                      className="rounded-xl border border-emerald-600 bg-white px-4 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-700 hover:text-white transition-colors cursor-pointer shrink-0"
+                    >
+                      Compare breakdown
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {restaurants.length > 8 && (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAllPlaces((v) => !v)}
+                className="rounded-full border border-slate-200 bg-white px-5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:text-emerald-800 transition-colors cursor-pointer shadow-sm"
+              >
+                {showAllPlaces
+                  ? 'Show Top 8 Compared Places'
+                  : `Show All ${restaurants.length} Nearby Places`}
+              </button>
             </div>
           )}
         </section>
+      )}
 
-        {/* Right: Platform Listings + Real Final Bill Comparator */}
-        <section className="lg:col-span-7 space-y-6">
-          {/* Platform Intelligence Box */}
-          <div className="bg-surface border border-border rounded-3xl p-6 shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-              <div>
-                <h2 className="text-lg font-bold text-text-primary">
-                  {activeRestaurant ? activeRestaurant.name : 'Select a Restaurant'}
-                </h2>
-                <p className="text-xs text-text-secondary">
-                  Live platform links, verified ratings &amp; cost-for-two indexed across delivery apps
-                </p>
-              </div>
-              {platformsQuery.data?.cached && (
-                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 self-start">
-                  Cached 30m
-                </span>
-              )}
-            </div>
-
-            {!activeRestaurant ? (
-              <p className="text-sm text-text-secondary py-6 text-center">
-                Pick any restaurant on the left to inspect its Zomato, Swiggy, Magicpin, EatSure &amp; direct links.
+      {/* Detailed Breakdown + Customer Deal Card + Exact Cart Comparator */}
+      <section
+        id="breakdown-panel"
+        ref={breakdownRef}
+        className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2"
+      >
+        {/* Left: Live Platform Breakdown & BuyHatke Verdict */}
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                Selected Breakdown
+              </span>
+              <h2 className="text-lg font-bold text-slate-950">
+                {activeRestaurant ? activeRestaurant.name : 'Select a Restaurant Above'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Live Swiggy, Zomato, Magicpin, EatSure &amp; direct site check
               </p>
-            ) : platformsQuery.isLoading ? (
-              <div className="py-10 text-center">
-                <Loader2 className="w-7 h-7 animate-spin text-emerald-700 mx-auto mb-2" />
-                <p className="text-xs text-text-secondary">
-                  Checking Zomato, Swiggy, Magicpin &amp; EatSure for {activeRestaurant.name}...
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {platformsQuery.data?.verdict && (
-                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-start gap-2">
-                      <Sparkles className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                      <div className="text-xs">
-                        <span className="font-bold text-emerald-950">BuyHatke Verdict: </span>
-                        <span className="text-emerald-900">{platformsQuery.data.verdict.summaryLine}</span>
-                      </div>
+            </div>
+            {platformsQuery.data?.cached && (
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                Cached 30m
+              </span>
+            )}
+          </div>
+
+          {!activeRestaurant ? (
+            <p className="text-xs text-slate-500 py-8 text-center">
+              Click <strong>Compare breakdown</strong> on any restaurant card above to inspect its full platform breakdown.
+            </p>
+          ) : platformsQuery.isLoading ? (
+            <div className="py-10 text-center">
+              <Loader2 className="w-7 h-7 animate-spin text-emerald-700 mx-auto mb-2" />
+              <p className="text-xs text-slate-500">
+                Checking Swiggy, Zomato, Magicpin &amp; EatSure for {activeRestaurant.name}...
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {platformsQuery.data?.verdict && (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs">
+                  <div className="flex items-start gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold text-emerald-950">BuyHatke Verdict: </span>
+                      <span className="text-emerald-900">{platformsQuery.data.verdict.summaryLine}</span>
                     </div>
-                    {platformsQuery.data.verdict.hasDirectSite && (
-                      <span className="rounded-full bg-white border border-emerald-300 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800 shrink-0 self-start sm:self-center">
-                        Direct Venue Site Found
-                      </span>
-                    )}
                   </div>
-                )}
+                </div>
+              )}
 
-                {(platformsQuery.data?.platforms || []).map((offer) => (
-                  <div
-                    key={offer.platform}
-                    className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                      offer.urlType === 'verified_listing'
-                        ? 'bg-background/60 border-border'
-                        : 'bg-surface border-dashed border-border'
-                    }`}
-                  >
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <LogoBadge
-                          src={getStoreLogo(offer.platform, offer.url)}
-                          alt={offer.platform}
-                          size="sm"
-                        />
-                        <span className="font-bold text-sm text-text-primary">{offer.platform}</span>
-                        <span
-                          className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                            offer.urlType === 'verified_listing'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {offer.urlType === 'verified_listing' ? 'Verified Direct Page' : 'Platform Search'}
+              {(platformsQuery.data?.platforms || []).map((offer) => (
+                <div
+                  key={offer.platform}
+                  className={`rounded-2xl border p-3.5 flex flex-col gap-2.5 ${
+                    offer.urlType === 'verified_listing'
+                      ? 'bg-slate-50/70 border-slate-200'
+                      : 'bg-white border-dashed border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <LogoBadge
+                        src={getStoreLogo(offer.platform, offer.url)}
+                        alt={offer.platform}
+                        size="sm"
+                      />
+                      <span className="font-bold text-sm text-slate-900">{offer.platform}</span>
+                      {offer.rating !== null && (
+                        <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-amber-700">
+                          <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                          {offer.rating.toFixed(1)}
                         </span>
-                        {offer.rating !== null && (
-                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700">
-                            <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
-                            {offer.rating.toFixed(1)}
-                            {offer.ratingCount ? ` (${offer.ratingCount.toLocaleString('en-IN')})` : ''}
-                          </span>
-                        )}
-                        {offer.costForTwo !== null && (
-                          <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                            ~{formatInr(offer.costForTwo)} for two
-                          </span>
-                        )}
-                      </div>
-
-                      {offer.snippet && (
-                        <p className="text-xs text-text-secondary line-clamp-2">{offer.snippet}</p>
                       )}
-
-                      {offer.dishMentions && offer.dishMentions.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {offer.dishMentions.map((dm, i) => (
-                            <button
-                              key={`${dm.dish}-${i}`}
-                              type="button"
-                              onClick={() => prefillDishFromSnippet(offer.platform, dm.dish, dm.price)}
-                              title="Click to load dish & price into Checkout Calculator below"
-                              className="inline-flex items-center gap-1 text-[11px] bg-white border border-border hover:border-emerald-400 rounded-md px-2 py-0.5 text-text-primary cursor-pointer transition-colors"
-                            >
-                              <span>{dm.dish}:</span>
-                              <strong>{formatInr(dm.price)}</strong>
-                              {(offer.platform === 'Zomato' || offer.platform === 'Swiggy' || offer.platform === 'Magicpin') && (
-                                <span className="text-[10px] font-semibold text-emerald-700">+ Compare</span>
-                              )}
-                            </button>
-                          ))}
-                        </div>
+                      {offer.costForTwo !== null && (
+                        <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                          {formatInr(offer.costForTwo)} for 2
+                        </span>
                       )}
                     </div>
 
@@ -1176,317 +1394,358 @@ export default function FoodCompare() {
                       href={offer.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors shrink-0"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold transition-colors shrink-0"
                     >
-                      <span>
-                        {offer.urlType === 'verified_listing'
-                          ? `Open ${offer.platform}`
-                          : `Search ${offer.platform}`}
-                      </span>
-                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>{offer.urlType === 'verified_listing' ? 'Open' : 'Search'}</span>
+                      <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
 
-          {/* Real Rupee-Exact Cart & Coupon Comparator */}
-          <div className="bg-surface border border-border rounded-3xl p-6 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-bold text-text-primary">
-                  Final Checkout Cart &amp; Coupon Comparator
-                </h2>
-                <p className="text-xs text-text-secondary">
-                  {useExtensionCarts && extensionCarts.length > 0
-                    ? 'Showing live Zomato / Swiggy cart numbers synced from your Chrome Extension.'
-                    : 'Enter dish prices from Zomato / Swiggy / Magicpin tabs (plus delivery, packaging, GST & coupons) to see exact savings.'}
-                </p>
-              </div>
-              {extensionCarts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setUseExtensionCarts((v) => !v)}
-                  className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer self-start"
-                >
-                  {useExtensionCarts ? 'Switch to Manual Calculator' : 'Switch to Synced Extension Carts'}
-                </button>
-              )}
-            </div>
-
-            {!useExtensionCarts && (
-              <div className="space-y-4">
-                {/* Dish rows */}
-                <div className="space-y-2">
-                  <div className="grid grid-cols-12 gap-2 text-[11px] font-semibold uppercase tracking-wider text-text-secondary px-1">
-                    <span className="col-span-4">Dish Name</span>
-                    <span className="col-span-1 text-center">Qty</span>
-                    <span className="col-span-2">Zomato ₹</span>
-                    <span className="col-span-2">Swiggy ₹</span>
-                    <span className="col-span-2">Magicpin ₹</span>
-                    <span className="col-span-1" />
-                  </div>
-                  {dishRows.map((row) => (
-                    <div key={row.id} className="grid grid-cols-12 gap-2 items-center">
-                      <input
-                        type="text"
-                        value={row.name}
-                        onChange={(e) => updateDishRow(row.id, { name: e.target.value })}
-                        placeholder="e.g. Chicken Dum Biryani"
-                        className="col-span-4 px-3 py-2 rounded-lg border border-border bg-background text-xs text-text-primary focus:border-emerald-600 outline-none"
-                      />
-                      <input
-                        type="number"
-                        min={1}
-                        value={row.qty}
-                        onChange={(e) => updateDishRow(row.id, { qty: Math.max(1, Number(e.target.value) || 1) })}
-                        className="col-span-1 px-2 py-2 rounded-lg border border-border bg-background text-xs text-center text-text-primary focus:border-emerald-600 outline-none"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={row.zomatoPrice}
-                        onChange={(e) => updateDishRow(row.id, { zomatoPrice: e.target.value })}
-                        placeholder="379"
-                        className="col-span-2 px-2.5 py-2 rounded-lg border border-border bg-background text-xs text-text-primary focus:border-emerald-600 outline-none"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={row.swiggyPrice}
-                        onChange={(e) => updateDishRow(row.id, { swiggyPrice: e.target.value })}
-                        placeholder="349"
-                        className="col-span-2 px-2.5 py-2 rounded-lg border border-border bg-background text-xs text-text-primary focus:border-emerald-600 outline-none"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={row.magicpinPrice}
-                        onChange={(e) => updateDishRow(row.id, { magicpinPrice: e.target.value })}
-                        placeholder="329"
-                        className="col-span-2 px-2.5 py-2 rounded-lg border border-border bg-background text-xs text-text-primary focus:border-emerald-600 outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => removeDishRow(row.id)}
-                        disabled={dishRows.length <= 1}
-                        title="Remove dish"
-                        className="col-span-1 flex justify-center text-text-secondary hover:text-red-600 disabled:opacity-30 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={addDishRow}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 pt-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Another Dish</span>
-                  </button>
-                </div>
-
-                {/* Fees & Discounts per Platform */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-border">
-                  {(['Zomato', 'Swiggy', 'Magicpin'] as const).map((plat) => {
-                    const state = fees[plat];
-                    return (
-                      <div key={plat} className="rounded-2xl border border-border bg-background/60 p-3.5 space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <LogoBadge src={getStoreLogo(plat)} alt={plat} size="sm" />
-                            <span className="font-bold text-xs text-text-primary">{plat} Fees &amp; Offers</span>
-                          </div>
-                          <label className="inline-flex items-center gap-1 text-[11px] text-text-secondary cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={state.applyGst}
-                              onChange={(e) => updateFeeField(plat, 'applyGst', e.target.checked)}
-                              className="accent-emerald-700"
-                            />
-                            <span>5% GST</span>
-                          </label>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-xs">
-                          <label className="space-y-1">
-                            <span className="text-[10px] text-text-secondary">Delivery ₹</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={state.deliveryFee}
-                              onChange={(e) => updateFeeField(plat, 'deliveryFee', e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-border bg-white text-xs"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[10px] text-text-secondary">Packaging ₹</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={state.packagingFee}
-                              onChange={(e) => updateFeeField(plat, 'packagingFee', e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-border bg-white text-xs"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[10px] text-text-secondary">Platform Fee ₹</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={state.platformFee}
-                              onChange={(e) => updateFeeField(plat, 'platformFee', e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-border bg-white text-xs"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[10px] text-emerald-700 font-semibold">Coupon Off ₹</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={state.couponDiscount}
-                              onChange={(e) => updateFeeField(plat, 'couponDiscount', e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-semibold text-emerald-800"
-                            />
-                          </label>
-                          <label className="space-y-1 col-span-2">
-                            <span className="text-[10px] text-emerald-700 font-semibold">Bank / UPI Instant Offer ₹</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={state.bankDiscount}
-                              onChange={(e) => updateFeeField(plat, 'bankDiscount', e.target.value)}
-                              className="w-full px-2 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs font-semibold text-emerald-800"
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Comparison Output Winner & Table */}
-            {comparisonResult.carts.length > 0 ? (
-              <div className="space-y-4 pt-2 border-t border-border">
-                {comparisonResult.cheapest && (
-                  <div className="rounded-2xl bg-emerald-700 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <p className="text-xs uppercase tracking-wider text-emerald-100 font-semibold">
-                        Best Checkout Price Winner
-                      </p>
-                      <p className="text-lg sm:text-xl font-bold mt-0.5">
-                        {comparisonResult.cheapest.platform} is cheapest at {formatInr(comparisonResult.cheapest.finalTotal)}
-                        {comparisonResult.savings > 0
-                          ? ` — Save ${formatInr(comparisonResult.savings)} (${comparisonResult.savingsPercent}%)`
-                          : ''}
-                      </p>
-                    </div>
-                    {whatsappShareUrl && (
-                      <a
-                        href={whatsappShareUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-white text-emerald-800 px-3.5 py-2 text-xs font-bold hover:bg-emerald-50 transition-colors shrink-0"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>Share on WhatsApp</span>
-                      </a>
-                    )}
-                  </div>
-                )}
-
-                <div className="overflow-x-auto rounded-2xl border border-border">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-background text-text-secondary uppercase">
-                      <tr>
-                        <th className="px-4 py-3">Platform</th>
-                        <th className="px-4 py-3">Items</th>
-                        <th className="px-4 py-3">Delivery + Pack + Fee</th>
-                        <th className="px-4 py-3">GST</th>
-                        <th className="px-4 py-3">Coupons / Bank</th>
-                        <th className="px-4 py-3 text-right">Final Total</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border bg-white">
-                      {comparisonResult.carts.map((cart, idx) => {
-                        const isBest = idx === 0;
-                        const extraFees = cart.deliveryFee + cart.packagingFee + cart.platformFee;
-                        const totalOff = cart.couponDiscount + cart.bankDiscount;
-                        return (
-                          <tr key={`${cart.platform}-${idx}`} className={isBest ? 'bg-emerald-50/40' : ''}>
-                            <td className="px-4 py-3 font-bold text-text-primary whitespace-nowrap">
-                              <div className="flex items-center gap-2">
-                                <LogoBadge src={getStoreLogo(cart.platform)} alt={cart.platform} size="sm" />
-                                <span>{cart.platform}</span>
-                                {isBest && (
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                    BEST
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-text-primary">{formatInr(cart.itemSubtotal)}</td>
-                            <td className="px-4 py-3 text-text-secondary">+{formatInr(extraFees)}</td>
-                            <td className="px-4 py-3 text-text-secondary">+{formatInr(cart.gstAmount)}</td>
-                            <td className="px-4 py-3 text-emerald-700 font-semibold">
-                              {totalOff > 0 ? `-${formatInr(totalOff)}` : '—'}
-                            </td>
-                            <td className="px-4 py-3 text-right font-bold text-sm text-text-primary">
-                              {formatInr(cart.finalTotal)}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {comparisonResult.dishMatches.length > 0 && (
-                  <div className="rounded-2xl border border-border overflow-hidden">
-                    <div className="bg-background px-4 py-2.5 text-[11px] font-bold uppercase tracking-wider text-text-secondary">
-                      Dish-by-Dish Match Breakdown
-                    </div>
-                    <div className="divide-y divide-border bg-white">
-                      {comparisonResult.dishMatches.map((dm, idx) => (
-                        <div key={`${dm.dishName}-${idx}`} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-text-primary">{dm.dishName}</span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {Object.entries(dm.perPlatform).map(([plat, info]) => (
-                              <span
-                                key={plat}
-                                className={`px-2 py-0.5 rounded-md border ${
-                                  info.lineTotal === dm.cheapestLineTotal
-                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800 font-semibold'
-                                    : 'border-border bg-background text-text-secondary'
-                                }`}
-                              >
-                                {plat}: {formatInr(info.lineTotal)}
-                              </span>
-                            ))}
-                            {dm.maxLineDiff > 0 && (
-                              <span className="text-[11px] font-bold text-emerald-700">
-                                Save {formatInr(dm.maxLineDiff)}
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                  {offer.dishMentions && offer.dishMentions.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {offer.dishMentions.map((dm, i) => (
+                        <button
+                          key={`${dm.dish}-${i}`}
+                          type="button"
+                          onClick={() => prefillDishFromSnippet(offer.platform, dm.dish, dm.price)}
+                          title="Click to compare in checkout calculator"
+                          className="inline-flex items-center gap-1 text-[11px] bg-white border border-slate-200 hover:border-emerald-400 rounded-md px-2 py-0.5 text-slate-800 cursor-pointer"
+                        >
+                          <span>{dm.dish}:</span>
+                          <strong>{formatInr(dm.price)}</strong>
+                          {(offer.platform === 'Zomato' || offer.platform === 'Swiggy' || offer.platform === 'Magicpin') && (
+                            <span className="text-[10px] font-semibold text-emerald-700">+ Compare</span>
+                          )}
+                        </button>
                       ))}
                     </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-dashed border-border bg-background/50 p-5 text-center text-xs text-text-secondary">
-                Enter at least 1 dish price under Zomato / Swiggy above — or open Zomato &amp; Swiggy in Chrome with the Compario Extension — to see the exact final checkout comparison.
-              </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Customer Result Card & Final Checkout Cart Calculator */}
+        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-slate-950">
+                Customer Result Card &amp; Checkout Breakdown
+              </h2>
+              <p className="text-xs text-slate-500">
+                Compare exact Swiggy, Zomato &amp; Magicpin totals (GST, packaging, delivery &amp; coupons) — ready to share with any customer
+              </p>
+            </div>
+            {extensionCarts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setUseExtensionCarts((v) => !v)}
+                className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer self-start"
+              >
+                {useExtensionCarts ? 'Switch to Manual Calculator' : 'Use Synced Extension Carts'}
+              </button>
             )}
           </div>
+
+          {/* Shareable Customer Summary Box */}
+          {customerSummaryText && (
+            <div className="rounded-2xl border border-emerald-300 bg-gradient-to-br from-emerald-50 via-white to-emerald-50/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-900">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
+                  Customer-Ready Result{activeRestaurant ? ` — ${activeRestaurant.name}` : ''}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={copyCustomerSummary}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+                  >
+                    {copiedSummary ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedSummary ? 'Copied!' : 'Copy Result'}</span>
+                  </button>
+                  {whatsappShareUrl && (
+                    <a
+                      href={whatsappShareUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                      <span>WhatsApp Customer</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+              <pre className="whitespace-pre-wrap font-sans text-xs font-medium text-slate-800 bg-white/90 rounded-xl border border-emerald-100 px-3.5 py-2.5">
+                {customerSummaryText}
+              </pre>
+            </div>
+          )}
+
+          {!useExtensionCarts && (
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <div className="grid grid-cols-12 gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 px-1">
+                  <span className="col-span-4">Dish Name</span>
+                  <span className="col-span-1 text-center">Qty</span>
+                  <span className="col-span-2">Swiggy ₹</span>
+                  <span className="col-span-2">Zomato ₹</span>
+                  <span className="col-span-2">Magicpin ₹</span>
+                  <span className="col-span-1" />
+                </div>
+                {dishRows.map((row) => (
+                  <div key={row.id} className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={row.name}
+                      onChange={(e) => updateDishRow(row.id, { name: e.target.value })}
+                      placeholder="e.g. Masala Dosa"
+                      className="col-span-4 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={row.qty}
+                      onChange={(e) => updateDishRow(row.id, { qty: Math.max(1, Number(e.target.value) || 1) })}
+                      className="col-span-1 px-2 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-center text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={row.swiggyPrice}
+                      onChange={(e) => updateDishRow(row.id, { swiggyPrice: e.target.value })}
+                      placeholder="151"
+                      className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={row.zomatoPrice}
+                      onChange={(e) => updateDishRow(row.id, { zomatoPrice: e.target.value })}
+                      placeholder="165"
+                      className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={row.magicpinPrice}
+                      onChange={(e) => updateDishRow(row.id, { magicpinPrice: e.target.value })}
+                      placeholder="129"
+                      className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeDishRow(row.id)}
+                      disabled={dishRows.length <= 1}
+                      title="Remove dish"
+                      className="col-span-1 flex justify-center text-slate-400 hover:text-red-600 disabled:opacity-30 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={addDishRow}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 pt-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Another Dish</span>
+                </button>
+              </div>
+
+              {/* Per-Platform Fees & Coupons */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                {(['Swiggy', 'Zomato', 'Magicpin'] as const).map((plat) => {
+                  const state = fees[plat];
+                  return (
+                    <div key={plat} className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <LogoBadge src={getStoreLogo(plat)} alt={plat} size="sm" />
+                          <span className="font-bold text-xs text-slate-900">{plat}</span>
+                        </div>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={state.applyGst}
+                            onChange={(e) => updateFeeField(plat, 'applyGst', e.target.checked)}
+                            className="accent-emerald-700"
+                          />
+                          <span>5% GST</span>
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-500">Delivery ₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={state.deliveryFee}
+                            onChange={(e) => updateFeeField(plat, 'deliveryFee', e.target.value)}
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-500">Packaging ₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={state.packagingFee}
+                            onChange={(e) => updateFeeField(plat, 'packagingFee', e.target.value)}
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-500">Platform ₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={state.platformFee}
+                            onChange={(e) => updateFeeField(plat, 'platformFee', e.target.value)}
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
+                          />
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-emerald-700 font-semibold">Coupon Off ₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            value={state.couponDiscount}
+                            onChange={(e) => updateFeeField(plat, 'couponDiscount', e.target.value)}
+                            className="w-full px-2 py-1 rounded-lg border border-emerald-200 bg-white text-xs font-semibold text-emerald-800"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Live Final Checkout Winner + Full Fee Table */}
+          {comparisonResult.carts.length > 0 ? (
+            <div className="space-y-3 pt-2 border-t border-slate-100">
+              {comparisonResult.cheapest && (
+                <div className="rounded-2xl bg-emerald-700 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wider text-emerald-100 font-semibold">
+                      Lowest Total Checkout
+                    </p>
+                    <p className="text-lg font-bold">
+                      {comparisonResult.cheapest.platform}: {formatInr(comparisonResult.cheapest.finalTotal)}
+                      {comparisonResult.savings > 0
+                        ? ` (Save ${formatInr(comparisonResult.savings)} · ${comparisonResult.savingsPercent}% less)`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 text-slate-500 uppercase">
+                    <tr>
+                      <th className="px-4 py-2.5">Platform</th>
+                      <th className="px-4 py-2.5">Dishes</th>
+                      <th className="px-4 py-2.5">Fees</th>
+                      <th className="px-4 py-2.5">GST</th>
+                      <th className="px-4 py-2.5">Discounts</th>
+                      <th className="px-4 py-2.5 text-right">Final Bill</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {comparisonResult.carts.map((cart, idx) => {
+                      const isBest = idx === 0;
+                      const extraFees = cart.deliveryFee + cart.packagingFee + cart.platformFee;
+                      const totalOff = cart.couponDiscount + cart.bankDiscount;
+                      return (
+                        <tr key={`${cart.platform}-${idx}`} className={isBest ? 'bg-emerald-50/40' : ''}>
+                          <td className="px-4 py-2.5 font-bold text-slate-900 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <LogoBadge src={getStoreLogo(cart.platform)} alt={cart.platform} size="sm" />
+                              <span>{cart.platform}</span>
+                              {isBest && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  CHEAPEST
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-700">{formatInr(cart.itemSubtotal)}</td>
+                          <td className="px-4 py-2.5 text-slate-500">+{formatInr(extraFees)}</td>
+                          <td className="px-4 py-2.5 text-slate-500">+{formatInr(cart.gstAmount)}</td>
+                          <td className="px-4 py-2.5 text-emerald-700 font-semibold">
+                            {totalOff > 0 ? `-${formatInr(totalOff)}` : '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-bold text-sm text-slate-950">
+                            {formatInr(cart.finalTotal)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-center text-xs text-slate-500">
+              Enter dish prices above (or click any indexed <strong>+ Compare</strong> dish price on the left) to compute exact Swiggy vs Zomato vs Magicpin final bills.
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Overall Area Platform Leaderboard (Below Breakdown) */}
+      {compareNearbyQuery.data && compareNearbyQuery.data.checkedCount > 0 && (
+        <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-950">
+                Overall Platform Scorecard Around {nearbyQuery.data?.area || submittedSearch.area || 'You'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {compareNearbyQuery.data.recommendedPlatform
+                  ? `Winner: ${compareNearbyQuery.data.recommendedPlatform.platform} — ${compareNearbyQuery.data.recommendedPlatform.reason}`
+                  : `Aggregated across top ${compareNearbyQuery.data.checkedCount} nearby venues`}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            {compareNearbyQuery.data.overallPlatforms.slice(0, 4).map((plat, idx) => (
+              <div
+                key={plat.platform}
+                className={`rounded-2xl border p-3.5 ${
+                  idx === 0 ? 'border-emerald-300 bg-emerald-50/40' : 'border-slate-200 bg-slate-50/50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <LogoBadge src={getStoreLogo(plat.platform)} alt={plat.platform} size="sm" />
+                    <span className="font-bold text-xs text-slate-900 truncate">{plat.platform}</span>
+                  </div>
+                  {idx === 0 && (
+                    <span className="rounded-full bg-emerald-700 text-white text-[9px] font-bold px-2 py-0.5 shrink-0">
+                      TOP
+                    </span>
+                  )}
+                </div>
+                <p className="mt-2 text-xs font-semibold text-slate-800">
+                  {plat.avgCostForTwo
+                    ? `Avg ${formatInr(plat.avgCostForTwo)} for 2`
+                    : `${plat.verifiedCount}/${plat.totalChecked} indexed`}
+                  {plat.avgRating !== null ? ` · ${plat.avgRating.toFixed(1)}★` : ''}
+                </p>
+              </div>
+            ))}
+          </div>
         </section>
-      </div>
+      )}
     </div>
   );
 }

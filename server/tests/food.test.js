@@ -41,6 +41,7 @@ function startTestServer(router) {
 test('food parsers extract cost-for-two, dish snippets, distance, and reject opaque Google goto redirects', () => {
   assert.equal(parseCostForTwo('Connaught Place · Average Cost ₹1,200 for two people (approx.)'), 1200);
   assert.equal(parseCostForTwo('Biryani, Hyderabadi | ₹850 for two'), 850);
+  assert.equal(parseCostForTwo('Popular South Indian | Rs. 650 for 2'), 650);
   assert.equal(parseCostForTwo('No pricing listed'), null);
 
   const dishes = parseDishPriceMentions(
@@ -229,6 +230,9 @@ test('searchNearbyRestaurants and findRestaurantPlatforms cache results and pres
   );
   assert.equal(batchSummary.checkedCount, 2);
   assert.equal(batchSummary.recommendedPlatform?.platform, 'Swiggy');
+  assert.equal(batchSummary.venues[0].cardComparison?.cheapestPlatform, 'Swiggy');
+  assert.equal(batchSummary.venues[0].cardComparison?.cheapestPrice, 1000);
+  assert.equal(batchSummary.venues[0].cardComparison?.savingsAmount, 200);
 });
 
 test('searchNearbyRestaurants merges restaurants and hotels without compound "and" query when venueType is all and query is empty', async () => {

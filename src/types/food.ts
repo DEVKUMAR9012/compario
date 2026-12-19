@@ -163,6 +163,27 @@ export interface PlatformAggregateStats {
   dishSnippetCount: number;
 }
 
+export interface VenueCardPlatformSlot {
+  platform: string;
+  price: number | null;
+  label: string;
+  rating: number | null;
+  ratingCount: number | null;
+  url: string;
+  urlType: 'verified_listing' | 'search_fallback';
+}
+
+export interface VenueCardComparison {
+  basis: 'dish' | 'cost_for_two' | 'link_only';
+  basisLabel: string;
+  prices: Record<string, VenueCardPlatformSlot>;
+  cheapestPlatform: string | null;
+  cheapestPrice: number | null;
+  highestPrice: number | null;
+  savingsAmount: number;
+  featuredDish: string;
+}
+
 export interface NearbyPlatformVenue {
   id: string;
   name: string;
@@ -171,6 +192,7 @@ export interface NearbyPlatformVenue {
   rating: number | null;
   distanceKm: number | null;
   verdict?: RestaurantPlatformVerdict;
+  cardComparison?: VenueCardComparison;
   byPlatform: Record<string, FoodPlatformOffer>;
   platforms: FoodPlatformOffer[];
 }

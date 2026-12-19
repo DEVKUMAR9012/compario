@@ -88,7 +88,7 @@ export function createFoodRouter({
       }
       const area = String(req.body?.area || '').trim();
       const dish = String(req.body?.dish || '').trim();
-      const limit = Number(req.body?.limit) || 5;
+      const limit = Number(req.body?.limit) || 8;
       const result = await compareNearby({ restaurants, area, dish, limit });
       return res.json(result);
     } catch (err) {

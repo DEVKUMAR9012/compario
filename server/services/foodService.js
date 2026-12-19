@@ -129,9 +129,10 @@ export function haversineKm(lat1, lng1, lat2, lng2) {
 export function parseCostForTwo(text = '') {
   const raw = normalizeSpace(text);
   if (!raw) return null;
-  const match = raw.match(
-    /(?:average\s*cost|cost\s*for\s*two|approx\.?[^₹]*|₹)\s*₹?\s*([\d,]{2,6})\s*(?:for\s*two|for\s*2)/i
-  ) || raw.match(/₹\s*([\d,]{2,6})\s*for\s*(?:two|2)/i);
+  const match =
+    raw.match(
+      /(?:average\s*cost|cost\s*for\s*two|approx\.?[^₹Rs]*|(?:₹|Rs\.?\s*))\s*(?:₹|Rs\.?\s*)?([\d,]{2,6})\s*(?:for\s*two|for\s*2)/i
+    ) || raw.match(/(?:₹|Rs\.?\s*)\s*([\d,]{2,6})\s*for\s*(?:two|2)/i);
   if (!match) return null;
   const num = Number(match[1].replace(/,/g, ''));
   return Number.isFinite(num) && num >= 50 && num <= 25000 ? num : null;
@@ -503,7 +504,27 @@ export async function findRestaurantPlatforms(
   for (const item of organic) {
     const cleanUrl = normalizeFoodPlatformUrl(item.link || '');
     const platform = detectFoodPlatform(cleanUrl || item.displayedLink || '', item.displayedLink || '');
-    if (!cleanUrl && !byPlatform.has(platform.name)) {
+    const snippetCost = parseCostForTwo(`${item.title || ''} ${item.snippet || ''}`);
+    const snippetDishes = parseDishPriceMentions(item.snippet || '', cleanDish);
+    const snippetRating = typeof item.rating === 'number' ? item.rating : Number(item.rating) || null;
+    const snippetRatingCount =
+      typeof item.ratingCount === 'number' ? item.ratingCount : Number(item.ratingCount) || null;
+
+    if (!cleanUrl) {
+      const existing = byPlatform.get(platform.name);
+      if (existing) {
+        if (existing.costForTwo === null && snippetCost !== null) {
+          existing.costForTwo = snippetCost;
+        }
+        if (existing.rating === null && snippetRating !== null) {
+          existing.rating = snippetRating;
+          existing.ratingCount = existing.ratingCount ?? snippetRatingCount;
+        }
+        if ((!existing.dishMentions || existing.dishMentions.length === 0) && snippetDishes.length > 0) {
+          existing.dishMentions = snippetDishes;
+        }
+        continue;
+      }
       // Keep snippet/rating metadata if a Google wrapper held Swiggy/Zomato rating, with search fallback URL
       const fallbacks = buildFoodPlatformSearchUrls(cleanRestaurant, cleanArea, cleanDish);
       const fallbackUrl = fallbacks[platform.name];
@@ -515,14 +536,13 @@ export async function findRestaurantPlatforms(
         urlType: 'search_fallback',
         title: normalizeSpace(item.title || cleanRestaurant),
         snippet: normalizeSpace(item.snippet || ''),
-        rating: typeof item.rating === 'number' ? item.rating : Number(item.rating) || null,
-        ratingCount: typeof item.ratingCount === 'number' ? item.ratingCount : Number(item.ratingCount) || null,
-        costForTwo: parseCostForTwo(`${item.title || ''} ${item.snippet || ''}`),
-        dishMentions: parseDishPriceMentions(item.snippet || '', cleanDish),
+        rating: snippetRating,
+        ratingCount: snippetRatingCount,
+        costForTwo: snippetCost,
+        dishMentions: snippetDishes,
       });
       continue;
     }
-    if (!cleanUrl) continue;
 
     const candidate = {
       platform: platform.name,
@@ -531,10 +551,10 @@ export async function findRestaurantPlatforms(
       urlType: 'verified_listing',
       title: normalizeSpace(item.title || cleanRestaurant),
       snippet: normalizeSpace(item.snippet || ''),
-      rating: typeof item.rating === 'number' ? item.rating : Number(item.rating) || null,
-      ratingCount: typeof item.ratingCount === 'number' ? item.ratingCount : Number(item.ratingCount) || null,
-      costForTwo: parseCostForTwo(`${item.title || ''} ${item.snippet || ''}`),
-      dishMentions: parseDishPriceMentions(item.snippet || '', cleanDish),
+      rating: snippetRating,
+      ratingCount: snippetRatingCount,
+      costForTwo: snippetCost,
+      dishMentions: snippetDishes,
     };
 
     const existing = byPlatform.get(platform.name);
@@ -554,6 +574,14 @@ export async function findRestaurantPlatforms(
           rating: candidate.rating ?? existing.rating,
           ratingCount: candidate.ratingCount ?? existing.ratingCount,
           dishMentions: candidate.dishMentions.length > 0 ? candidate.dishMentions : existing.dishMentions,
+        });
+      } else {
+        byPlatform.set(platform.name, {
+          ...existing,
+          costForTwo: existing.costForTwo ?? candidate.costForTwo,
+          rating: existing.rating ?? candidate.rating,
+          ratingCount: existing.ratingCount ?? candidate.ratingCount,
+          dishMentions: existing.dishMentions?.length > 0 ? existing.dishMentions : candidate.dishMentions,
         });
       }
     }
@@ -670,8 +698,90 @@ export async function findRestaurantPlatforms(
   return out;
 }
 
+const CARD_PLATFORMS = ['Swiggy', 'Zomato', 'Magicpin'];
+
+function buildVenueCardComparison(platforms = [], dishQuery = '') {
+  const byName = new Map(platforms.map((p) => [p.platform, p]));
+  const dishPrices = {};
+  const costPrices = {};
+  let dishCount = 0;
+  let costCount = 0;
+  let matchedDishTitle = '';
+
+  for (const plat of CARD_PLATFORMS) {
+    const offer = byName.get(plat);
+    if (!offer) continue;
+    const pickedDish =
+      (dishQuery && offer.dishMentions?.find((d) => d.matchesQuery)) ||
+      offer.dishMentions?.[0] ||
+      null;
+    if (pickedDish && pickedDish.price > 0) {
+      dishPrices[plat] = { price: pickedDish.price, label: pickedDish.dish };
+      dishCount += 1;
+      if (!matchedDishTitle) matchedDishTitle = pickedDish.dish;
+    }
+    if (typeof offer.costForTwo === 'number' && offer.costForTwo > 0) {
+      costPrices[plat] = offer.costForTwo;
+      costCount += 1;
+    }
+  }
+
+  const useDishBasis = dishCount >= 2 || (dishCount === 1 && costCount === 0);
+  const basis = useDishBasis ? 'dish' : costCount >= 1 ? 'cost_for_two' : 'link_only';
+  const basisLabel = useDishBasis
+    ? matchedDishTitle || dishQuery || 'Indexed dish'
+    : basis === 'cost_for_two'
+      ? 'for two'
+      : 'Live rate';
+
+  const priceEntries = [];
+  const prices = {};
+
+  for (const plat of CARD_PLATFORMS) {
+    const offer = byName.get(plat) || null;
+    const amount = useDishBasis
+      ? dishPrices[plat]?.price ?? null
+      : basis === 'cost_for_two'
+        ? costPrices[plat] ?? null
+        : null;
+    if (typeof amount === 'number' && amount > 0) {
+      priceEntries.push({ platform: plat, price: amount });
+    }
+    prices[plat] = {
+      platform: plat,
+      price: amount,
+      label: useDishBasis
+        ? dishPrices[plat]?.label || ''
+        : amount
+          ? 'for two'
+          : '',
+      rating: offer?.rating ?? null,
+      ratingCount: offer?.ratingCount ?? null,
+      url: offer?.url || '',
+      urlType: offer?.urlType || 'search_fallback',
+    };
+  }
+
+  const sortedAmounts = [...priceEntries].sort((a, b) => a.price - b.price);
+  const cheapest = sortedAmounts[0] || null;
+  const highest = sortedAmounts.length >= 2 ? sortedAmounts[sortedAmounts.length - 1] : null;
+  const savingsAmount =
+    cheapest && highest ? Math.max(0, highest.price - cheapest.price) : 0;
+
+  return {
+    basis,
+    basisLabel,
+    prices,
+    cheapestPlatform: cheapest?.platform || null,
+    cheapestPrice: cheapest?.price ?? null,
+    highestPrice: highest?.price ?? null,
+    savingsAmount,
+    featuredDish: matchedDishTitle || '',
+  };
+}
+
 export async function compareNearbyPlatforms(
-  { restaurants = [], area = '', dish = '', limit = 5 } = {},
+  { restaurants = [], area = '', dish = '', limit = 8 } = {},
   { axiosImpl = axios, timeoutMs = 10000 } = {}
 ) {
   if (!isSerperConfigured()) {
@@ -683,7 +793,7 @@ export async function compareNearbyPlatforms(
 
   const targets = (Array.isArray(restaurants) ? restaurants : [])
     .filter((r) => r && normalizeSpace(r.name))
-    .slice(0, Math.max(1, Math.min(5, Number(limit) || 5)));
+    .slice(0, Math.max(1, Math.min(8, Number(limit) || 8)));
 
   if (targets.length === 0) {
     return {
@@ -697,8 +807,8 @@ export async function compareNearbyPlatforms(
   const venues = [];
   const platformAgg = new Map();
 
-  for (let i = 0; i < targets.length; i += 3) {
-    const chunk = targets.slice(i, i + 3);
+  for (let i = 0; i < targets.length; i += 4) {
+    const chunk = targets.slice(i, i + 4);
     const settled = await Promise.allSettled(
       chunk.map(async (item) => {
         const res = await findRestaurantPlatforms(
@@ -719,6 +829,7 @@ export async function compareNearbyPlatforms(
       const { item, res } = outcome.value;
       const byPlat = Object.fromEntries(res.platforms.map((p) => [p.platform, p]));
       const cheapestPlat = res.verdict?.cheapestByCost?.platform || null;
+      const cardComparison = buildVenueCardComparison(res.platforms, dish);
 
       venues.push({
         id: item.id || item.name,
@@ -728,6 +839,7 @@ export async function compareNearbyPlatforms(
         rating: item.rating ?? null,
         distanceKm: item.distanceKm ?? null,
         verdict: res.verdict,
+        cardComparison,
         byPlatform: byPlat,
         platforms: res.platforms,
       });
