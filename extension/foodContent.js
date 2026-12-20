@@ -85,7 +85,7 @@
       const label = text(el.getAttribute('data-testid') || el.getAttribute('data-cy')).replace(/[-_]/g, ' ');
       const content = text(el.textContent);
       if (!content || content.length > 100) continue;
-      const amounts = content.match(/(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d+)?/gi);
+      const amounts = content.match(/(?:₹|\bRs\.?|\bINR)\s*[\d,]+(?:\.\d+)?/gi);
       if (amounts?.length !== 1) continue;
       const price = rupees(amounts[0]);
       if (price <= 50000) lines.push({ label, content, price });
@@ -129,7 +129,8 @@
     let items = schema.cart.length ? schema.cart : readDishes('[data-testid="cart-item"], [data-cy="cart-item"], [itemtype$="/OrderItem"]');
     // A checkout's own subtotal takes precedence over partial rows or a nearby menu.
     if (itemTotal != null && items.reduce((sum, i) => sum + i.price * i.qty, 0) !== itemTotal) items = [];
-    if (!items.length && itemTotal == null && !finalTotal) {
+    const menuOnly = !items.length && itemTotal == null && !finalTotal;
+    if (menuOnly) {
       items = schema.menu.length ? schema.menu : readDishes('[itemtype$="/MenuItem"], [data-testid*="menu"], [data-testid*="dish"], [data-cy="menu-item"]');
       if (!items.length) items = readDishes('[class*="item"], [class*="dish"], div');
       items = items.slice(0, 8);
@@ -143,7 +144,8 @@
       platform,
       restaurantName,
       items,
-      itemSubtotal: itemTotal ?? items.reduce((s, i) => s + i.price * i.qty, 0),
+      menuOnly,
+      itemSubtotal: menuOnly ? 0 : itemTotal ?? items.reduce((s, i) => s + i.price * i.qty, 0),
       deliveryFee,
       packagingFee,
       platformFee,
@@ -172,11 +174,11 @@
         .pill { display: inline-flex; align-items: center; gap: 8px; padding: 10px 15px; border-radius: 999px; border: 1px solid #047857; background: #0f172a; color: #ffffff; font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: 0 10px 28px rgba(15,23,42,.26); }
         .pill:hover { background: #1e293b; }
         .dot { width: 9px; height: 9px; border-radius: 50%; background: #10b981; }
-        .panel { width: 372px; max-width: calc(100vw - 24px); background: #ffffff; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 20px 44px rgba(15,23,42,.24); overflow: hidden; color: #0f172a; }
+        .panel { width: 372px; max-width: calc(100vw - 36px); background: #ffffff; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 20px 44px rgba(15,23,42,.24); overflow: hidden; color: #0f172a; }
         .hdr { display: flex; align-items: center; justify-content: space-between; padding: 12px 15px; background: #0f172a; color: #ffffff; }
         .brand { font-weight: 800; font-size: 13px; color: #6ee7b7; }
         .close { background: transparent; border: none; color: #cbd5e1; font-size: 18px; cursor: pointer; padding: 2px 6px; }
-        .body { padding: 14px 15px; max-height: 440px; overflow-y: auto; font-size: 12px; }
+        .body { padding: 14px 15px; max-height: min(440px, 70vh); overflow-wrap: anywhere; overflow-y: auto; font-size: 12px; }
         .banner { padding: 10px 12px; border-radius: 12px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-weight: 700; margin-bottom: 10px; }
         .sub { font-size: 11px; color: #475569; margin-bottom: 10px; }
         .btnRow { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -207,7 +209,9 @@
     const webBase = storedState?.webBase || 'https://compario-nine.vercel.app';
 
     let pillText = `Compario Food (${platform})`;
-    if (comparison?.cheapest && carts.length >= 2) {
+    if (cartPayload?.menuOnly) {
+      pillText = 'Compario Food · Preview menu';
+    } else if (comparison?.cheapest && carts.length >= 2) {
       pillText =
         comparison.savings > 0
           ? `Compario: ${comparison.cheapest.platform} saves ₹${comparison.savings}`
@@ -254,7 +258,16 @@
     const body = document.createElement('div');
     body.className = 'body';
 
-    if (comparison?.cheapest && carts.length >= 2) {
+    if (cartPayload?.menuOnly) {
+      const note = document.createElement('p');
+      note.textContent = 'Menu preview · Open checkout to sync your order.';
+      body.appendChild(note);
+      for (const item of cartPayload.items) {
+        const line = document.createElement('p');
+        line.textContent = item.name + ' · ₹' + item.price.toLocaleString('en-IN');
+        body.appendChild(line);
+      }
+    } else if (comparison?.cheapest && carts.length >= 2) {
       const banner = document.createElement('div');
       banner.className = 'banner';
       banner.textContent =
@@ -265,7 +278,9 @@
     } else {
       const sub = document.createElement('div');
       sub.className = 'sub';
-      sub.textContent = cartPayload?.restaurantName
+      sub.textContent = carts.length > 1
+        ? 'Sync matching dishes, quantities and payable totals from the same restaurant to verify savings.'
+        : cartPayload?.restaurantName
         ? `Restaurant: ${cartPayload.restaurantName}. Sync this cart, then open the same restaurant on ${platform === 'Zomato' ? 'Swiggy' : 'Zomato'} for instant rupee-exact diff!`
         : 'Open any restaurant or cart on Zomato, Swiggy, or Magicpin to capture live prices.';
       body.appendChild(sub);
@@ -276,7 +291,7 @@
 
     const syncBtn = document.createElement('button');
     syncBtn.className = 'btn';
-    syncBtn.textContent = `Sync ${platform} Cart/Menu`;
+    syncBtn.textContent = cartPayload?.menuOnly ? 'Refresh menu' : `Sync ${platform} checkout`;
     syncBtn.addEventListener('click', () => {
       const latest = extractLiveCartAndMenu();
       if (!latest) return;
@@ -317,7 +332,7 @@
     // Synced carts summary
     for (const c of carts) {
       const card = document.createElement('div');
-      const isBest = comparison?.cheapest?.platform === c.platform;
+      const isBest = carts.length > 1 && comparison?.savings > 0 && comparison.cheapest?.platform === c.platform;
       card.className = `card${isBest ? ' best' : ''}`;
       const r1 = document.createElement('div');
       r1.className = 'rowBetween';
@@ -399,19 +414,26 @@
   }
 
   let debounceTimer = null;
+  let lastCapture = '';
 
   function refreshFromDom() {
     const payload = extractLiveCartAndMenu();
     if (!payload) return;
 
+    const signature = JSON.stringify(payload);
+    if (signature === lastCapture) return;
+    lastCapture = signature;
     if (payload.hasUsefulData) {
       ext?.runtime?.sendMessage({ type: 'SAVE_FOOD_CART', cart: payload }, (res) => {
-        if (!ext.runtime?.lastError && res?.ok) {
+        if (signature !== lastCapture) return;
+        if (ext.runtime?.lastError || !res?.ok) lastCapture = '';
+        else {
           renderFoodUi(payload, res);
         }
       });
     } else {
       ext?.runtime?.sendMessage({ type: 'GET_FOOD_CARTS' }, (res) => {
+        if (signature !== lastCapture) return;
         renderFoodUi(payload, res || { carts: [] });
       });
     }

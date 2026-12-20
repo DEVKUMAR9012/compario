@@ -1,3 +1,5 @@
+import { guardCartComparison } from './cartMatch.js';
+
 const ext = globalThis.chrome;
 
 const ENV_PRESETS = {
@@ -157,6 +159,7 @@ async function handleTrackOrCompare(payload) {
         autoCompare: true,
       }),
     }, 20000);
+    if (!res?.product) throw new Error('Product unavailable');
     return { ok: true, product: res.product, webBase, source: 'track' };
   } catch (trackErr) {
     const title = String(payload?.fallbackProduct?.title || '').trim();
@@ -190,7 +193,15 @@ async function handleLookupFoodPlatforms(payload) {
   }
 }
 
+async function getSavedFoodCarts() {
+  const stored = await ext.storage.local.get([CARTS_STORAGE_KEY]);
+  const carts = Array.isArray(stored[CARTS_STORAGE_KEY]) ? stored[CARTS_STORAGE_KEY] : [];
+  const { webBase } = await getConfig();
+  return { ok: true, carts, comparison: guardCartComparison(carts, compareCartsLocally(carts)), webBase };
+}
+
 async function handleSaveFoodCart(cart) {
+  if (cart.menuOnly || cart.hasUsefulData === false || !cart.platform || !(cart.items?.length || cart.finalTotal > 0 || cart.itemSubtotal > 0)) return getSavedFoodCarts();
   const stored = await ext.storage.local.get([CARTS_STORAGE_KEY]);
   const existing = Array.isArray(stored[CARTS_STORAGE_KEY]) ? stored[CARTS_STORAGE_KEY] : [];
   const filtered = existing.filter(
@@ -226,7 +237,7 @@ async function handleSaveFoodCart(cart) {
     // Local comparison fallback already computed cleanly
   }
 
-  return { ok: true, carts: next, comparison, webBase };
+  return { ok: true, carts: next, comparison: guardCartComparison(next, comparison), webBase };
 }
 
 ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -255,15 +266,7 @@ ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
       case 'GET_FOOD_CARTS': {
-        const stored = await ext.storage.local.get([CARTS_STORAGE_KEY]);
-        const carts = Array.isArray(stored[CARTS_STORAGE_KEY]) ? stored[CARTS_STORAGE_KEY] : [];
-        const { webBase } = await getConfig();
-        sendResponse({
-          ok: true,
-          carts,
-          comparison: compareCartsLocally(carts),
-          webBase,
-        });
+        sendResponse(await getSavedFoodCarts());
         break;
       }
       case 'CLEAR_FOOD_CARTS': {

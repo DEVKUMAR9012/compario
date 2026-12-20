@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Compario — Price Tracker & Food Comparator",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "BuyHatke-style live price comparison across Indian stores plus real Zomato & Swiggy cart comparison in your active browser tab.",
   "permissions": [
     "storage",
@@ -40,6 +40,7 @@
     }
   },
   "background": {
+    "type": "module",
     "service_worker": "background.js"
   },
   "content_scripts": [

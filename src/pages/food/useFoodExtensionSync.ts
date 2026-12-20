@@ -58,6 +58,6 @@ export function useFoodExtensionSync() {
   }, []);
 
   return {
-    extensionCarts, useExtensionCarts, setUseExtensionCarts,
+    extensionCarts, useExtensionCarts: useExtensionCarts && extensionCarts.length > 0, setUseExtensionCarts,
   };
 }

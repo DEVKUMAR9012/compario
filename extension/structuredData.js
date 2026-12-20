@@ -36,10 +36,14 @@ globalThis.comparioStructuredData = (() => {
     return match ? Math.round(Number(match[1])) : 0;
   }
 
-  function offerPrice(offer) {
-    if (!offer || /outofstock|soldout|discontinued/i.test(offer.availability)) return 0;
+  function isAvailableInr(offer) {
+    if (!offer || /out[\s_-]*of[\s_-]*stock|sold[\s_-]*out|discontinued/i.test(offer.availability)) return false;
     const currency = offer.priceCurrency || offer.priceSpecification?.priceCurrency;
-    if (currency && text(currency).toUpperCase() !== 'INR') return 0;
+    return !currency || text(currency).toUpperCase() === 'INR';
+  }
+
+  function offerPrice(offer) {
+    if (!isAvailableInr(offer)) return 0;
     return rupees(offer.price ?? offer.lowPrice ?? offer.priceSpecification?.price);
   }
 
@@ -54,5 +58,5 @@ globalThis.comparioStructuredData = (() => {
     return '';
   }
 
-  return { list, text, hasType, readGraph, rupees, offerPrice, field };
+  return { list, text, hasType, readGraph, rupees, offerPrice, isAvailableInr, field };
 })();

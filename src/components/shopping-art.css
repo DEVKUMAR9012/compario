@@ -1,0 +1,51 @@
+.shopping-art {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  max-width: 510px;
+  justify-self: center;
+  pointer-events: none;
+  background: radial-gradient(ellipse closest-side, #a7f3d0a6, transparent);
+}
+.shop-orbit, .shop-orbit::after, .shop-orbit::before {
+  position: absolute;
+  inset: 8% 16%;
+  border: 1px solid #10b98132;
+  border-radius: 50%;
+  content: "";
+}
+.shop-orbit::before { inset: -11%; border-style: dashed; }
+.shop-orbit::after { inset: 9%; background: #d1fae563; }
+.art-tile {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  width: 15%;
+  border-radius: 28%;
+  box-shadow: 0 16px 30px -9px #065f4633, 0 4px 6px #064e3b0c;
+}
+.art-tile svg { width: 53%; height: 53%; stroke-width: 2.3; }
+.art-bell { top: 20%; right: 7%; rotate: 12deg; color: white; background: linear-gradient(140deg,#334155,#0b132b); }
+.art-drop { bottom: 18%; left: 10%; rotate: -10deg; width: 18%; background: white; color: #059669; }
+.art-coin { top: 30%; left: 7%; width: 11%; border: 3px solid #fff1a5; border-radius: 50%; background: linear-gradient(125deg,#ffe588,#fbbf24); color: #92510d; rotate: -16deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .bag-lift, .art-tile { animation: shop-float 4s ease-in-out infinite; }
+  .art-drop { animation-delay: -1.7s; }
+  .art-bell { animation-delay: -2.6s; }
+  .art-coin { animation-delay: -1s; }
+  .bag-tag { transform-origin: 321px 144px; animation: shop-swing 4s ease-in-out infinite; }
+  .shop-orbit::before { animation: shop-spin 95s linear infinite; }
+  .shopping-art { animation: shop-enter .68s ease-out both; }
+  .home-intro > * { animation: shop-enter .45s ease-out backwards; }
+  .home-intro > :nth-child(2) { animation-delay: .07s; }
+  .home-intro > :nth-child(3) { animation-delay: .14s; }
+  .home-intro > :nth-child(4) { animation-delay: .2s; }
+  .home-categories > * { animation: shop-enter .42s ease-out backwards; }
+  .home-categories > :nth-child(2n) { animation-delay: .06s; }
+  .home-categories > :nth-child(3n) { animation-delay: .12s; }
+}
+@keyframes shop-float { 50% { transform: translateY(-2%); } }
+@keyframes shop-spin { to { transform: rotate(360deg); } }
+@keyframes shop-swing { 50% { transform: rotate(7deg); } }
+@keyframes shop-enter { from { opacity: 0; transform: translateY(14px); } }

@@ -12,9 +12,9 @@ export function ShareSummaryActions({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-900">
           <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-          Customer-Ready Result{activeRestaurant ? ` — ${activeRestaurant.name}` : ''}
+          Order comparison{activeRestaurant ? ` — ${activeRestaurant.name}` : ''}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={copyCustomerSummary}
@@ -31,7 +31,7 @@ export function ShareSummaryActions({
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
             >
               <MessageCircle className="w-3 h-3" />
-              <span>WhatsApp Customer</span>
+              <span>WhatsApp</span>
             </a>
           )}
         </div>

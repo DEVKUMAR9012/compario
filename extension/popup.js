@@ -16,7 +16,7 @@ function renderCarts(res) {
     const p = document.createElement('p');
     p.className = 'muted';
     p.textContent =
-      'Open any restaurant or cart on Zomato, Swiggy, or Magicpin to auto-sync live dishes and compare totals.';
+      'Open checkout on Zomato, Swiggy or Magicpin to sync dishes and compare matching orders.';
     box.appendChild(p);
     if (clearBtn) clearBtn.style.display = 'none';
     return;
@@ -32,6 +32,11 @@ function renderCarts(res) {
         ? `${comparison.cheapest.platform} saves ₹${comparison.savings} (${comparison.savingsPercent}%)!`
         : `Cheapest: ${comparison.cheapest.platform} at ₹${comparison.cheapest.finalTotal}`;
     box.appendChild(win);
+  } else if (carts.length > 1) {
+    const note = document.createElement('p');
+    note.className = 'muted';
+    note.textContent = 'Check the restaurant, dishes, quantities and payable totals before comparing.';
+    box.appendChild(note);
   }
 
   for (const c of carts) {

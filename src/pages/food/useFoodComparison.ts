@@ -1,3 +1,4 @@
+import { guardCartComparison } from '../../../extension/cartMatch.js';
 import { type FoodCartInput, type FoodCartCompareResponse, type NearbyRestaurant } from '../../types/food';
 import { useNearbyFoodSearch } from './useNearbyFoodSearch';
 import { useFoodExtensionSync } from './useFoodExtensionSync';
@@ -131,7 +132,7 @@ export function useFoodComparison() {
   const {
     dishInput, setDishInput, areaInput, setAreaInput, venueType, setVenueType, sortMode,
     setSortMode, showAllPlaces, setShowAllPlaces, savedVenueIds, rideKey, coords,
-    setCoords, geoLoading, geoError, locationBannerDismissed, setLocationBannerDismissed,
+    setCoords, geoLoading, geoError,
     submittedSearch, setSubmittedSearch, setSelectedRestaurant, toggleSaveVenue,
     nearbyQuery, restaurants, activeRestaurant, compareNearbyQuery, venueCompareMap,
     platformsQuery, handleUseGps, handleSearchSubmit, sortedCards, lowestVerifiedOffer,
@@ -141,7 +142,6 @@ export function useFoodComparison() {
   } = useFoodExtensionSync();
   const [copiedSummary, setCopiedSummary] = useState(false);
   const breakdownRef = useRef<HTMLDivElement>(null);
-  const [showExtensionGuide, setShowExtensionGuide] = useState(false);
   const [dishRows, setDishRows] = useState<EditableDishRow[]>([
     {
       id: 'dish-1',
@@ -153,42 +153,23 @@ export function useFoodComparison() {
     },
   ]);
 
-  const [fees, setFees] = useState<PlatformFeeMap>({
-    Zomato: {
-      deliveryFee: '35',
-      packagingFee: '20',
-      platformFee: '10',
-      couponDiscount: '0',
-      bankDiscount: '0',
-      couponCode: '',
-      applyGst: true,
-    },
-    Swiggy: {
-      deliveryFee: '35',
-      packagingFee: '20',
-      platformFee: '10',
-      couponDiscount: '0',
-      bankDiscount: '0',
-      couponCode: '',
-      applyGst: true,
-    },
-    Magicpin: {
-      deliveryFee: '25',
-      packagingFee: '15',
-      platformFee: '5',
-      couponDiscount: '0',
-      bankDiscount: '0',
-      couponCode: '',
-      applyGst: true,
-    },
+  const [fees, setFees] = useState<PlatformFeeMap>(() => {
+    const empty = {
+      deliveryFee: '', packagingFee: '', platformFee: '', couponDiscount: '',
+      bankDiscount: '', couponCode: '', applyGst: false,
+    };
+    return { Zomato: { ...empty }, Swiggy: { ...empty }, Magicpin: { ...empty } };
   });
 
   const manualCartsPayload = useMemo<FoodCartInput[]>(() => {
     const platforms = ['Zomato', 'Swiggy', 'Magicpin'] as const;
+    const pricedRows = dishRows.filter(row =>
+      [row.zomatoPrice, row.swiggyPrice, row.magicpinPrice].some(value => Number(value) > 0)
+    );
     return platforms
       .map((plat): FoodCartInput | null => {
         const fee = fees[plat];
-        const items = dishRows
+        const items = pricedRows
           .map((row) => {
             const rawPrice =
               plat === 'Zomato'
@@ -205,7 +186,7 @@ export function useFoodComparison() {
           })
           .filter((it) => it.price > 0);
 
-        if (items.length === 0) return null;
+        if (items.length === 0 || items.length !== pricedRows.length) return null;
 
         return {
           platform: plat,
@@ -237,9 +218,9 @@ export function useFoodComparison() {
   });
 
   const comparisonResult = useMemo<FoodCartCompareResponse>(() => {
-    if (compareQuery.data) return compareQuery.data;
-    return localCompareFallback(activeCartsInput);
-  }, [compareQuery.data, activeCartsInput]);
+    const result = compareQuery.data ?? localCompareFallback(activeCartsInput);
+    return useExtensionCarts ? guardCartComparison(activeCartsInput, result) : result;
+  }, [compareQuery.data, activeCartsInput, useExtensionCarts]);
 
   const activeVenueCardComparison = useMemo(() => {
     if (!activeRestaurant) return null;
@@ -251,16 +232,17 @@ export function useFoodComparison() {
   }, [activeRestaurant, venueCompareMap]);
 
   const customerSummaryText = useMemo(() => {
-    if (comparisonResult.carts.length > 0 && comparisonResult.cheapest) {
+    if (comparisonResult.carts.length > 1 && comparisonResult.cheapest) {
       const parts = comparisonResult.carts.map((c) => `${c.platform}: ${formatInr(c.finalTotal)}`);
       return [
-        `Compario Food Comparison — ${activeRestaurant?.name || 'Restaurant'}:`,
+        `Compario Food · ${useExtensionCarts ? 'Synced carts' : 'Checkout comparison'}`,
         parts.join(' | '),
         comparisonResult.savings > 0
           ? `Best Deal: ${comparisonResult.cheapest.platform} (Save ${formatInr(comparisonResult.savings)})`
           : `Lowest: ${comparisonResult.cheapest.platform} (${formatInr(comparisonResult.cheapest.finalTotal)})`,
       ].join('\n');
     }
+    if (comparisonResult.carts.length > 0) return '';
     if (activeVenueCardComparison && activeRestaurant) {
       const priced = (['Swiggy', 'Zomato', 'Magicpin'] as const)
         .map((p) => {
@@ -281,7 +263,7 @@ export function useFoodComparison() {
       }
     }
     return '';
-  }, [comparisonResult, activeVenueCardComparison, activeRestaurant]);
+  }, [comparisonResult, activeVenueCardComparison, activeRestaurant, useExtensionCarts]);
 
   const whatsappShareUrl = customerSummaryText
     ? `https://wa.me/?text=${encodeURIComponent(customerSummaryText)}`
@@ -402,12 +384,12 @@ export function useFoodComparison() {
   return {
     dishInput, setDishInput, areaInput, setAreaInput, venueType, setVenueType, sortMode,
     setSortMode, showAllPlaces, setShowAllPlaces, savedVenueIds, rideKey, coords,
-    setCoords, geoLoading, geoError, locationBannerDismissed, setLocationBannerDismissed,
+    setCoords, geoLoading, geoError,
     submittedSearch, setSubmittedSearch, setSelectedRestaurant, toggleSaveVenue,
     nearbyQuery, restaurants, activeRestaurant, compareNearbyQuery, platformsQuery,
     handleUseGps, handleSearchSubmit, sortedCards, lowestVerifiedOffer, extensionCarts,
     useExtensionCarts, setUseExtensionCarts, copiedSummary, breakdownRef,
-    showExtensionGuide, setShowExtensionGuide, dishRows, fees, comparisonResult,
+    dishRows, fees, comparisonResult,
     customerSummaryText, whatsappShareUrl, copyCustomerSummary, handleOpenBreakdown,
     updateFeeField, addDishRow, updateDishRow, removeDishRow, prefillDishFromSnippet,
   };

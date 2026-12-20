@@ -13,12 +13,13 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
-  Layers,
+  ArrowUpRight,
+  ScanSearch,
   X,
 } from 'lucide-react';
+import ShoppingArt from '../components/ShoppingArt';
 import ProductCard from '../components/ProductCard';
 import {
-  CATEGORIES,
   ELECTRONICS_CATEGORIES,
   ELECTRONICS_CATEGORY,
   OTHER_CATEGORIES,
@@ -35,10 +36,10 @@ import {
 } from '../lib/api';
 
 const capabilities = [
-  { label: 'Scheduled Price Checks', icon: Clock3 },
-  { label: 'Price Alerts', icon: BellRing },
-  { label: 'Recorded Price History', icon: ChartNoAxesCombined },
-  { label: 'Price Drop Tracking', icon: TrendingUp },
+  { label: 'Automatic checks', icon: Clock3 },
+  { label: 'Price alerts', icon: BellRing },
+  { label: 'Price history', icon: ChartNoAxesCombined },
+  { label: 'Price drops', icon: TrendingUp },
 ];
 
 export default function Home() {
@@ -56,7 +57,7 @@ export default function Home() {
     staleTime: 30_000,
   });
 
-  const { data: recentData } = useQuery({
+  const { data: recentData, isError: recentFailed, refetch: retryRecent } = useQuery({
     queryKey: ['products-recent-home'],
     queryFn: () => fetchProducts({ limit: 40, sort: 'newest' }),
     staleTime: 30_000,
@@ -117,188 +118,150 @@ export default function Home() {
   };
 
   return (
-    <div className="-mx-4 -mt-8 min-h-[calc(100vh-5rem)] bg-[#f7fbfa] px-4 pb-12 pt-1 sm:-mx-6 sm:px-6 sm:pt-2 lg:-mx-8 lg:px-8">
-      <div className="mx-auto max-w-5xl">
-        <section className="mx-auto flex max-w-3xl flex-col items-center px-3 pb-7 pt-5 text-center sm:pb-8 sm:pt-7">
-          <h1 className="max-w-3xl text-4xl font-bold leading-[1.08] text-slate-950 sm:text-5xl">
-            Know the price.<br />Make the smarter choice.
-          </h1>
-
-          <form
-            onSubmit={handleSearch}
-            className="mt-5 flex w-full items-center rounded-full border border-slate-200 bg-white p-1.5 shadow-[0_10px_24px_rgba(15,23,42,0.10)] sm:mt-6"
-          >
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(event) => {
-                setSearchTerm(event.target.value);
-                if (trackError) setTrackError('');
-              }}
-              placeholder="Search anything (phones, bikes, cars, shoes) or paste any product URL..."
-              className="min-w-0 flex-1 bg-transparent px-4 py-2.5 text-sm text-slate-900 outline-none placeholder:text-slate-500 sm:px-5"
-            />
-            <button
-              type="submit"
-              disabled={tracking}
-              className="flex shrink-0 items-center gap-2 rounded-full bg-emerald-700 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-800 disabled:opacity-70 sm:px-5 cursor-pointer"
-            >
-              {tracking ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span className="hidden sm:inline">Fetching live price...</span>
-                  <span className="sm:hidden">Tracking...</span>
-                </>
-              ) : isUrlDetected ? (
-                <>
-                  <Link2 className="h-4 w-4" />
-                  <span className="hidden sm:inline">Track &amp; Compare</span>
-                  <span className="sm:hidden">Track</span>
-                </>
-              ) : (
-                <>
-                  <Search className="h-4 w-4" />
-                  <span className="hidden sm:inline">Search Prices</span>
-                  <span className="sm:hidden">Search</span>
-                </>
-              )}
-            </button>
-          </form>
-
-          {isUrlDetected && !trackError && (
-            <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1 text-xs font-medium text-emerald-800">
-              <Link2 className="h-3.5 w-3.5 text-emerald-700" />
-              <span>
-                {tracking
-                  ? 'Fetching live price...'
-                  : 'Product URL detected — will fetch live price'}
-              </span>
+    <div className="-mx-4 -mt-8 min-h-screen bg-white px-4 pb-12 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+      <div className="mx-auto max-w-[1160px]">
+        <section className="relative isolate -mx-4 grid items-center bg-[linear-gradient(110deg,#f4fbf8,#e1f8ee)] px-4 py-8 sm:mx-0 sm:mt-6 sm:rounded-[2rem] sm:p-8 md:grid-cols-[55%_45%] lg:px-14 lg:py-10">
+          <div className="home-intro relative z-10 min-w-0">
+            <div className="mb-4 flex items-center gap-2 text-[10px] font-bold uppercase tracking-[.14em] text-emerald-800 sm:text-xs">
+              <ScanSearch className="h-4 w-4" /> Price comparison for India
             </div>
-          )}
+            <h1 className="text-[clamp(1.5rem,7.6vw,3rem)] font-bold leading-[1.06] tracking-[-.055em] text-[#0b132b] md:text-[clamp(2.5rem,5vw,4.25rem)]">
+              Compare prices.<br /><span className="text-emerald-700">Buy smarter.</span>
+            </h1>
+            <p className="mt-4 max-w-md text-sm leading-relaxed text-slate-600 sm:text-base lg:text-lg">
+              Search across Indian stores, check price history and get alerts when prices drop.
+            </p>
 
-          {trackError && (
-            <div
-              role="alert"
-              className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-left text-xs font-medium text-red-700"
+            <form
+              onSubmit={handleSearch}
+              className="mt-6 flex w-full items-center rounded-2xl border border-emerald-900/10 bg-white p-1.5 shadow-[0_8px_28px_-10px_#064e3b40] transition-shadow focus-within:ring-2 focus-within:ring-emerald-600 sm:p-2"
             >
-              <span>{trackError}</span>
+              <input
+                aria-label="Search products or paste a product link"
+                type="search"
+                disabled={tracking}
+                value={searchTerm}
+                onChange={(event) => {
+                  setSearchTerm(event.target.value);
+                  if (trackError) setTrackError('');
+                }}
+                placeholder="Search or paste link"
+                className="min-w-0 flex-1 bg-transparent px-2 py-2.5 text-base text-slate-900 outline-none placeholder:text-slate-500 sm:px-5"
+              />
               <button
-                type="button"
-                onClick={() => submitUrlTrack(searchTerm.trim())}
-                disabled={tracking || !isUrlDetected}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+                type="submit"
+                aria-label={tracking ? 'Fetching price' : isUrlDetected ? 'Track and compare' : 'Search prices'}
+                disabled={tracking}
+                className="flex shrink-0 items-center gap-2 rounded-xl bg-emerald-700 px-3 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-800 disabled:opacity-70 sm:px-5 cursor-pointer"
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>Retry</span>
+                {tracking ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span className="hidden lg:inline">Fetching live price...</span>
+                    <span className="hidden min-[500px]:inline lg:hidden">Tracking…</span>
+                  </>
+                ) : isUrlDetected ? (
+                  <>
+                    <Link2 className="h-4 w-4" />
+                    <span className="hidden lg:inline">Track &amp; Compare</span>
+                    <span className="hidden min-[500px]:inline lg:hidden">Track</span>
+                  </>
+                ) : (
+                  <>
+                    <Search className="h-4 w-4" />
+                    <span className="hidden lg:inline">Search Prices</span>
+                    <span className="hidden min-[500px]:inline lg:hidden">Search</span>
+                  </>
+                )}
               </button>
-            </div>
-          )}
+            </form>
 
-          <div id="features" className="mt-4 flex flex-wrap justify-center gap-2">
-            {capabilities.map(({ label, icon: Icon }) => (
-              <div
-                key={label}
-                className="flex items-center gap-2 rounded-full border border-emerald-100 bg-white px-3 py-2 text-xs font-medium text-slate-700 shadow-sm"
-              >
-                <Icon className="h-3.5 w-3.5 text-emerald-700" />
-                {label}
+            {isUrlDetected && !trackError && (
+              <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1 text-xs font-medium text-emerald-800">
+                <Link2 className="h-3.5 w-3.5 text-emerald-700" />
+                <span>
+                  {tracking
+                    ? 'Fetching live price...'
+                    : 'Product URL detected — will fetch live price'}
+                </span>
               </div>
-            ))}
+            )}
+
+            {trackError && (
+              <div
+                role="alert"
+                className="mt-3 flex w-full items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-left text-xs font-medium text-red-700"
+              >
+                <span className="min-w-0 break-words">{trackError}</span>
+                <button
+                  type="button"
+                  onClick={() => submitUrlTrack(searchTerm.trim())}
+                  disabled={tracking || !isUrlDetected}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 sm:text-sm">
+              <span className="hidden min-[400px]:inline text-slate-500">Explore</span>
+              {['Smartphones', 'Laptops', 'Headphones'].map(name => (
+                <Link key={name} to={'/search?category=' + name.toLowerCase()} className="font-medium hover:text-emerald-700 hover:underline">{name}</Link>
+              ))}
+            </div>
+          </div>
+          <div className="absolute right-0 top-12 w-[30%] max-w-[150px] sm:right-4 md:static md:w-full md:max-w-none">
+            <ShoppingArt />
           </div>
         </section>
 
-        <section id="categories" className="mx-auto max-w-5xl">
-          <div className="mb-4 flex flex-col items-center text-center">
-            <h2 className="text-2xl font-bold text-slate-950">Explore Categories</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Click Electronics to browse all {ELECTRONICS_CATEGORIES.length} tech categories or pick any category below
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            <button
-              type="button"
-              onClick={() => setShowElectronics((prev) => !prev)}
-              aria-expanded={showElectronics}
-              className={`group flex min-h-28 flex-col justify-between rounded-xl border p-5 text-left transition-all duration-200 cursor-pointer ${
-                showElectronics
-                  ? 'border-emerald-500 bg-emerald-50/60 shadow-md ring-2 ring-emerald-500/20'
-                  : 'border-emerald-200 bg-white shadow-sm hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-md'
-              }`}
-            >
-              <div className="mb-4 flex items-start justify-between gap-2">
-                <ELECTRONICS_CATEGORY.icon
-                  className="h-7 w-7 text-emerald-700 transition-transform duration-200 group-hover:scale-105"
-                  strokeWidth={1.8}
-                />
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                  <span>{ELECTRONICS_CATEGORIES.length} items</span>
-                  {showElectronics ? (
-                    <ChevronUp className="h-3 w-3" />
-                  ) : (
-                    <ChevronDown className="h-3 w-3" />
-                  )}
-                </span>
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-slate-950">Electronics</p>
-                <p className="mt-1 text-xs font-medium text-slate-600">
-                  {electronicsCount > 0
-                    ? `${electronicsCount} product${electronicsCount === 1 ? '' : 's'} tracked`
-                    : 'Phones, laptops, TVs & more'}
-                </p>
-              </div>
-            </button>
+        <div id="features" className="grid grid-cols-2 gap-x-2 gap-y-4 border-b border-slate-200 py-6 md:grid-cols-4 md:py-7">
+          {capabilities.map(({ label, icon: Icon }) => (
+            <div key={label} className="flex items-center justify-center gap-2 text-xs font-medium text-slate-700 sm:text-sm md:border-r md:border-slate-200 md:last:border-r-0">
+              <Icon className="h-4 w-4 shrink-0 text-emerald-700 sm:h-5 sm:w-5" />{label}
+            </div>
+          ))}
+        </div>
 
-            {OTHER_CATEGORIES.map((category) => {
-              const count = categoryCounts[category.id] || 0;
-              const isActive = count > 0;
-              return (
-                <Link
-                  key={category.id}
-                  to={`/search?category=${category.id}`}
-                  className={`group min-h-28 rounded-xl border p-5 transition-all duration-200 ${
-                    isActive
-                      ? 'border-slate-200 bg-white shadow-sm hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md'
-                      : 'border-slate-200/80 bg-white/80 opacity-85 hover:border-emerald-200 hover:opacity-100 hover:shadow-sm'
-                  }`}
-                >
-                  <category.icon
-                    className={`mb-4 h-7 w-7 transition-transform duration-200 ${
-                      isActive
-                        ? 'text-emerald-700 group-hover:scale-105'
-                        : 'text-emerald-700/70 group-hover:text-emerald-700'
-                    }`}
-                    strokeWidth={1.8}
-                  />
-                  <p className={`text-sm font-semibold ${isActive ? 'text-slate-900' : 'text-slate-700'}`}>
-                    {category.name}
-                  </p>
-                  <p className={`mt-1 text-xs ${isActive ? 'font-medium text-slate-600' : 'text-slate-500'}`}>
-                    {isActive ? `${count} product${count === 1 ? '' : 's'} tracked` : 'Browse live stores'}
-                  </p>
-                </Link>
+        <section id="categories" className="pt-8">
+          <div className="mb-5 flex items-center justify-between gap-2">
+            <h2 className="text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">Shop by category</h2>
+            <Link to="/categories" className="flex shrink-0 items-center gap-1 text-sm font-semibold text-emerald-700 hover:underline">
+              View all <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
+          <div className="home-categories grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {[ELECTRONICS_CATEGORY, ...OTHER_CATEGORIES].map((category) => {
+              const electronics = category.id === 'electronics';
+              const count = electronics ? electronicsCount : categoryCounts[category.id];
+              const Arrow = electronics ? (showElectronics ? ChevronUp : ChevronDown) : ArrowUpRight;
+              const className = 'group relative rounded-2xl border border-slate-200 bg-white p-4 text-left hover:border-emerald-400 hover:shadow-md focus-visible:ring-2 focus-visible:ring-emerald-600 motion-safe:transition-all motion-safe:hover:-translate-y-1 sm:p-5';
+              const content = (
+                <>
+                  <span className="mb-4 flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 transition-colors group-hover:bg-emerald-700 group-hover:text-white">
+                    <category.icon className="size-5" strokeWidth={1.8} />
+                  </span>
+                  <Arrow className="absolute right-3 top-4 size-4 text-slate-400 group-hover:text-emerald-700" />
+                  <span className="block text-sm font-semibold text-slate-900">{category.name}</span>
+                  <span className="mt-1 block text-xs text-slate-500">
+                    {electronics ? `${ELECTRONICS_CATEGORIES.length} categories` : count > 0 ? `${count} tracked` : 'Explore stores'}
+                  </span>
+                </>
+              );
+              return electronics ? (
+                <button type="button" key={category.id} aria-expanded={showElectronics} className={className + ' aria-expanded:border-emerald-600 aria-expanded:bg-emerald-50'}
+                  onClick={() => setShowElectronics(open => !open)}>
+                  {content}
+                </button>
+              ) : (
+                <Link key={category.id} to={'/search?category=' + category.id} className={className}>{content}</Link>
               );
             })}
 
-            <Link
-              to="/categories"
-              className="group min-h-28 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md"
-            >
-              <Layers
-                className="mb-4 h-7 w-7 text-emerald-700 transition-transform duration-200 group-hover:scale-105"
-                strokeWidth={1.8}
-              />
-              <p className="text-sm font-semibold text-slate-900">All Categories</p>
-              <p className="mt-1 text-xs font-medium text-slate-600">
-                {catalogStats.total > 0
-                  ? `${catalogStats.total} products total`
-                  : `View all ${CATEGORIES.length} categories`}
-              </p>
-            </Link>
-          </div>
-
           {showElectronics && (
-            <div className="mt-4 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="col-span-full row-start-2 rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm sm:p-5">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
@@ -368,9 +331,10 @@ export default function Home() {
               </div>
             </div>
           )}
+          </div>
         </section>
 
-        <section className="mx-auto mt-12 max-w-5xl">
+        <section className="mt-10">
             <div className="mb-5 flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold text-slate-950">Recently Tracked Products</h2>
@@ -380,13 +344,17 @@ export default function Home() {
               </div>
               <Link
                 to="/search"
-                className="inline-flex items-center gap-1 text-sm font-semibold text-emerald-700 hover:underline"
+                className="inline-flex shrink-0 items-center gap-1 text-sm font-semibold text-emerald-700 hover:underline"
               >
                 <span>View all</span>
                 <ArrowRight className="h-4 w-4" />
               </Link>
             </div>
-            {recentProducts.length > 0 ? (
+            {recentFailed && !recentData ? (
+              <button type="button" className="rounded-xl border border-slate-200 px-4 py-3 text-sm text-slate-700" onClick={() => void retryRecent()}>
+                Couldn’t load tracked products. Try again
+              </button>
+            ) : recentProducts.length > 0 ? (
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
                 {recentProducts.map((product) => (
                   <ProductCard

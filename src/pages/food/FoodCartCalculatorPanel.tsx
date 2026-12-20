@@ -6,6 +6,18 @@ import { getStoreLogo } from '../../lib/logos';
 import { CountUp } from '../../components/FoodMotion';
 import { formatInr } from './foodDisplay';
 
+// Native number inputs change the bill when a focused field receives a wheel event.
+function AmountInput({ value, onChange }: { value: string; onChange: (amount: string) => void }) {
+  return (
+    <input type="text" inputMode="decimal" value={value} placeholder="—" className="dish-field"
+      onChange={event => {
+        const amount = event.target.value.trim().replace(/^₹\s*/, '');
+        if (/^\d{0,8}(?:\.\d{0,2})?$/.test(amount)) onChange(amount);
+      }}
+    />
+  );
+}
+
 export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodComparison>,
   'activeRestaurant' | 'extensionCarts' | 'useExtensionCarts' | 'setUseExtensionCarts' | 'copiedSummary' | 'dishRows' | 'fees' | 'comparisonResult' | 'customerSummaryText' | 'whatsappShareUrl' | 'copyCustomerSummary' | 'updateFeeField' | 'addDishRow' | 'updateDishRow' | 'removeDishRow'
 >) {
@@ -15,14 +27,14 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
     removeDishRow,
   } = props;
   return (
-    <div className="lg:col-span-7 bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-5">
+    <div id="food-cart" className={`min-w-0 scroll-mt-24 bg-white border border-slate-200 rounded-3xl p-4 sm:p-6 shadow-sm space-y-5 ${props.activeRestaurant ? 'xl:col-span-7' : 'xl:col-span-full'}`}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-bold text-slate-950">
-            Customer Result Card &amp; Checkout Breakdown
+            Compare checkout totals
           </h2>
           <p className="text-xs text-slate-500">
-            Compare exact Swiggy, Zomato &amp; Magicpin totals (GST, packaging, delivery &amp; coupons) — ready to share with any customer
+            {useExtensionCarts ? 'Check that each cart has the same dishes and quantities.' : 'Enter each dish’s price on every app you want to compare. Add fees and discounts from checkout.'}
           </p>
         </div>
         {extensionCarts.length > 0 && (
@@ -43,65 +55,32 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
 
       {!useExtensionCarts && (
         <div className="space-y-4">
-          <div className="space-y-2">
-            <div className="grid grid-cols-12 gap-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500 px-1">
-              <span className="col-span-4">Dish Name</span>
-              <span className="col-span-1 text-center">Qty</span>
-              <span className="col-span-2">Swiggy ₹</span>
-              <span className="col-span-2">Zomato ₹</span>
-              <span className="col-span-2">Magicpin ₹</span>
-              <span className="col-span-1" />
-            </div>
-            {dishRows.map((row) => (
-              <div key={row.id} className="grid grid-cols-12 gap-2 items-center">
-                <input
-                  type="text"
-                  value={row.name}
-                  onChange={(e) => updateDishRow(row.id, { name: e.target.value })}
-                  placeholder="e.g. Masala Dosa"
-                  className="col-span-4 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
-                />
-                <input
-                  type="number"
-                  min={1}
-                  value={row.qty}
-                  onChange={(e) => updateDishRow(row.id, { qty: Math.max(1, Number(e.target.value) || 1) })}
-                  className="col-span-1 px-2 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-center text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={row.swiggyPrice}
-                  onChange={(e) => updateDishRow(row.id, { swiggyPrice: e.target.value })}
-                  placeholder="151"
-                  className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={row.zomatoPrice}
-                  onChange={(e) => updateDishRow(row.id, { zomatoPrice: e.target.value })}
-                  placeholder="165"
-                  className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  value={row.magicpinPrice}
-                  onChange={(e) => updateDishRow(row.id, { magicpinPrice: e.target.value })}
-                  placeholder="129"
-                  className="col-span-2 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:bg-white focus:border-emerald-600 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeDishRow(row.id)}
-                  disabled={dishRows.length <= 1}
-                  title="Remove dish"
-                  className="col-span-1 flex justify-center text-slate-400 hover:text-red-600 disabled:opacity-30 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
+          <div className="space-y-3">
+            {dishRows.map((row, index) => (
+              <fieldset key={row.id} className="grid min-w-0 grid-cols-3 gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-[2fr_64px_1fr_1fr_1fr_36px] sm:items-end sm:border-0 sm:p-0">
+                <legend className="sr-only">Dish {index + 1}</legend>
+                <label className="col-span-2 min-w-0 text-xs font-medium text-slate-600 sm:col-span-1">
+                  Dish name
+                  <input type="text" value={row.name} onChange={e => updateDishRow(row.id, { name: e.target.value })}
+                    placeholder="Masala dosa" className="dish-field" />
+                </label>
+                <label className="min-w-0 text-xs font-medium text-slate-600">
+                  Qty
+                  <input type="number" min={1} inputMode="numeric" onWheel={event => event.currentTarget.blur()} value={row.qty} onChange={e => updateDishRow(row.id, { qty: Math.max(1, Math.round(Number(e.target.value) || 1)) })}
+                    className="dish-field" />
+                </label>
+                {([['Swiggy', 'swiggyPrice'], ['Zomato', 'zomatoPrice'], ['Magicpin', 'magicpinPrice']] as const).map(([platform, field]) => (
+                  <label key={field} className="min-w-0 text-[11px] font-medium text-slate-600">
+                    {platform} ₹
+                    <AmountInput value={row[field]} onChange={value => updateDishRow(row.id, { [field]: value })} />
+                  </label>
+                ))}
+                <button type="button" disabled={dishRows.length <= 1} onClick={() => removeDishRow(row.id)}
+                  aria-label={'Remove dish ' + (index + 1)}
+                  className="col-span-3 flex h-10 items-center justify-center gap-2 rounded-lg text-xs text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:invisible max-sm:disabled:hidden sm:col-span-1">
+                  <Trash2 className="size-4" /><span className="sm:hidden">Remove dish</span>
                 </button>
-              </div>
+              </fieldset>
             ))}
             <button
               type="button"
@@ -114,12 +93,14 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
           </div>
 
           {/* Per-Platform Fees & Coupons */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+          <details className="group border-t border-slate-100 pt-4">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-800">Delivery fees, GST &amp; discounts</summary>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3">
             {(['Swiggy', 'Zomato', 'Magicpin'] as const).map((plat) => {
               const state = fees[plat];
               return (
                 <div key={plat} className="rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <LogoBadge src={getStoreLogo(plat)} alt={plat} size="sm" />
                       <span className="font-bold text-xs text-slate-900">{plat}</span>
@@ -136,62 +117,37 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs">
-                    <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Delivery ₹</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={state.deliveryFee}
-                        onChange={(e) => updateFeeField(plat, 'deliveryFee', e.target.value)}
-                        className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
-                      />
-                    </label>
-                    <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Packaging ₹</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={state.packagingFee}
-                        onChange={(e) => updateFeeField(plat, 'packagingFee', e.target.value)}
-                        className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
-                      />
-                    </label>
-                    <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-500">Platform ₹</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={state.platformFee}
-                        onChange={(e) => updateFeeField(plat, 'platformFee', e.target.value)}
-                        className="w-full px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs"
-                      />
-                    </label>
-                    <label className="space-y-0.5">
-                      <span className="text-[10px] text-emerald-700 font-semibold">Coupon Off ₹</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={state.couponDiscount}
-                        onChange={(e) => updateFeeField(plat, 'couponDiscount', e.target.value)}
-                        className="w-full px-2 py-1 rounded-lg border border-emerald-200 bg-white text-xs font-semibold text-emerald-800"
-                      />
-                    </label>
+                    {([
+                      ['deliveryFee', 'Delivery'], ['packagingFee', 'Packaging'],
+                      ['platformFee', 'Platform'], ['couponDiscount', 'Coupon off'],
+                    ] as const).map(([field, label]) => (
+                      <label key={field} className="min-w-0 text-[11px] text-slate-600">
+                        {label} ₹
+                        <AmountInput value={state[field]} onChange={value => updateFeeField(plat, field, value)} />
+                      </label>
+                    ))}
                   </div>
                 </div>
               );
             })}
           </div>
+          </details>
         </div>
       )}
 
       {/* Live Final Checkout Winner + Full Fee Table */}
       {comparisonResult.carts.length > 0 ? (
         <div className="space-y-3 pt-2 border-t border-slate-100">
+          {!comparisonResult.cheapest && useExtensionCarts && (
+            <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">
+              To verify savings, sync the same restaurant, dishes and quantities with a payable total on each app.
+            </p>
+          )}
           {comparisonResult.cheapest && (
             <div className="rounded-2xl bg-emerald-700 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <p className="text-[11px] uppercase tracking-wider text-emerald-100 font-semibold">
-                  Lowest Total Checkout
+                  {comparisonResult.carts.length > 1 ? 'Lowest checkout total' : 'One complete cart · Add another to compare'}
                 </p>
                 <p className="text-lg font-bold">
                   {comparisonResult.cheapest.platform}: <CountUp value={comparisonResult.cheapest.finalTotal} />
@@ -203,7 +159,7 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
             </div>
           )}
 
-          <div className="overflow-x-auto rounded-2xl border border-slate-200">
+          <div className="food-bills rounded-2xl border border-slate-200">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-500 uppercase">
                 <tr>
@@ -217,7 +173,7 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {comparisonResult.carts.map((cart, idx) => {
-                  const isBest = idx === 0;
+                  const isBest = idx === 0 && comparisonResult.savings > 0;
                   const extraFees = cart.deliveryFee + cart.packagingFee + cart.platformFee;
                   const totalOff = cart.couponDiscount + cart.bankDiscount;
                   return (
@@ -233,13 +189,13 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-2.5 text-slate-700">{formatInr(cart.itemSubtotal)}</td>
-                      <td className="px-4 py-2.5 text-slate-500">+{formatInr(extraFees)}</td>
-                      <td className="px-4 py-2.5 text-slate-500">+{formatInr(cart.gstAmount)}</td>
-                      <td className="px-4 py-2.5 text-emerald-700 font-semibold">
+                      <td data-label="Dishes" className="px-4 py-2.5 text-slate-700">{formatInr(cart.itemSubtotal)}</td>
+                      <td data-label="Fees" className="px-4 py-2.5 text-slate-500">+{formatInr(extraFees)}</td>
+                      <td data-label="GST" className="px-4 py-2.5 text-slate-500">+{formatInr(cart.gstAmount)}</td>
+                      <td data-label="Discounts" className="px-4 py-2.5 text-emerald-700 font-semibold">
                         {totalOff > 0 ? `-${formatInr(totalOff)}` : '—'}
                       </td>
-                      <td className="px-4 py-2.5 text-right font-bold text-sm text-slate-950">
+                      <td data-label="Final bill" className="px-4 py-2.5 text-right font-bold text-sm text-slate-950">
                         <CountUp value={cart.finalTotal} />
                       </td>
                     </tr>
@@ -251,7 +207,7 @@ export function FoodCartCalculatorPanel(props: Pick<ReturnType<typeof useFoodCom
         </div>
       ) : (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 p-4 text-center text-xs text-slate-500">
-          Enter dish prices above (or click any indexed <strong>+ Compare</strong> dish price on the left) to compute exact Swiggy vs Zomato vs Magicpin final bills.
+          Enter a price for every dish on at least two apps to see your potential savings.
         </div>
       )}
     </div>

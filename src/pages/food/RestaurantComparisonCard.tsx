@@ -30,7 +30,7 @@ export function RestaurantComparisonCard({
   return (
     <article
       style={{ '--i': Math.min(cardIdx, 10) } as React.CSSProperties}
-      className={`fm-card relative flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-sm transition-all ${isActive
+      className={`fm-card relative flex flex-col justify-between rounded-2xl border bg-white p-3 sm:p-5 shadow-sm transition-all ${isActive
         ? 'border-emerald-500 ring-2 ring-emerald-500/15 shadow-md'
         : 'border-slate-200 hover:border-emerald-300 hover:shadow-md'
         }`}
@@ -47,7 +47,7 @@ export function RestaurantComparisonCard({
         <div className="flex items-start gap-3 min-w-0">
           <div
             className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border ${rest.venueKind === 'Hotel'
-              ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+              ? 'bg-slate-50 border-slate-200 text-slate-700'
               : 'bg-emerald-50 border-emerald-200 text-emerald-700'
               }`}
           >
@@ -116,7 +116,7 @@ export function RestaurantComparisonCard({
           const isCheapestSlot =
             Boolean(slot?.price) &&
             cc?.cheapestPlatform === platName &&
-            (cc?.highestPrice !== cc?.cheapestPrice || Boolean(slot?.price));
+            (cc?.savingsAmount || 0) > 0;
 
           return (
             <a
@@ -124,12 +124,12 @@ export function RestaurantComparisonCard({
               href={targetUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className={`group rounded-xl border p-2.5 text-center transition-all flex flex-col justify-between min-h-[76px] ${isCheapestSlot
+              className={`group rounded-xl border px-1 py-2.5 sm:px-2.5 text-center transition-all flex flex-col justify-between min-h-[76px] ${isCheapestSlot
                 ? 'fm-glow border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500/20'
                 : 'border-slate-200 bg-slate-50/60 hover:border-emerald-300 hover:bg-white'
                 }`}
             >
-              <div className="flex items-center justify-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-center gap-1">
                 <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
                 <span className="text-[11px] font-semibold text-slate-700">{meta.badgeText}</span>
                 <ExternalLink className="w-2.5 h-2.5 text-slate-400 group-hover:text-emerald-700" />
@@ -171,7 +171,7 @@ export function RestaurantComparisonCard({
       </div>
 
       {/* Card Footer */}
-      <div className="mt-4 flex items-center justify-between gap-3 pt-1">
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 pt-1">
         <div className="text-xs font-bold">
           {cc && cc.savingsAmount > 0 ? (
             <span className="text-emerald-700">

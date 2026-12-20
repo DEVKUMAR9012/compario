@@ -2,7 +2,7 @@
   const ext = globalThis.chrome;
   const HOST_ID = 'compario-shopping-extension-root';
 
-  const { list, text, hasType, readGraph, rupees, offerPrice, field } = globalThis.comparioStructuredData;
+  const { list, text, hasType, readGraph, rupees, offerPrice, isAvailableInr, field } = globalThis.comparioStructuredData;
 
   function safeUrl(url) {
     try {
@@ -40,30 +40,44 @@
     return false;
   }
 
+  function productId(url) {
+    if (url.hostname.endsWith('amazon.in')) return url.pathname.match(/\/(?:dp|gp\/product)\/([a-z0-9]{10})/i)?.[1]?.toUpperCase();
+    if (url.hostname.endsWith('flipkart.com')) return url.searchParams.get('pid');
+    return null;
+  }
+
   function extractVisibleProduct() {
     const { nodes, resolve } = readGraph();
     const products = nodes.filter(node => hasType(node, 'Product'));
     const current = new URL(window.location.href);
-    const product = products.find(node => {
-      if (!node.url) return false;
+    const id = productId(current);
+    const matchesPage = (raw, allowUnspecified = false) => {
+      if (!raw) return true;
       try {
-        const url = new URL(node.url, current);
-        return url.origin === current.origin && url.pathname === current.pathname;
+        const url = new URL(raw, current);
+        const candidate = productId(url);
+        if (id && candidate) return id === candidate;
+        return allowUnspecified || (url.origin === current.origin && url.pathname === current.pathname);
       } catch {
         return false;
       }
-    }) || (products.length === 1 ? products[0] : null);
+    };
+    const product = products.find(node => node.url && matchesPage(node.url)) ||
+      (products.length === 1 && matchesPage(products[0].url, true) ? products[0] : null);
+    if (id && !product && products.length === 1 && products[0].url) return null;
 
-    const offers = list(product?.offers).map(resolve);
+    const allOffers = list(product?.offers).map(resolve);
+    const offers = allOffers.filter(offer => !id || matchesPage(offer?.url, true));
+    if (allOffers.length && !offers.length) return null;
     const prices = offers.map(offerPrice).filter(price => price >= 20 && price <= 2000000);
     let price = prices.length ? Math.min(...prices) : 0;
     if (!price) {
       // Never revive a sold-out or foreign listing from an old price in the DOM.
-      if (offers.length && offers.every(o => /outofstock|soldout|discontinued/i.test(o?.availability) ||
-        (o?.priceCurrency && text(o.priceCurrency).toUpperCase() !== 'INR'))) return null;
+      if (offers.length && !offers.some(isAvailableInr)) return null;
       const currency = field(document, ['[itemprop="priceCurrency"]', 'meta[property="product:price:currency"]']);
-      const availability = document.querySelector('[itemprop="availability"]')?.getAttribute('href');
-      if ((currency && !/^INR$/i.test(currency)) || /outofstock|soldout|discontinued/i.test(availability)) return null;
+      const availability = document.querySelector('[itemprop="availability"]')?.getAttribute('href') ||
+        field(document, ['[itemprop="availability"]', 'meta[property="product:availability"]']);
+      if ((currency && !/^INR$/i.test(currency)) || !isAvailableInr({ availability })) return null;
       for (const selector of [
         '[itemprop="price"]', 'meta[property="product:price:amount"]', 'meta[property="og:price:amount"]',
         '[data-testid="selling-price"]', '[data-testid="price"]', '[data-price]',
@@ -112,11 +126,11 @@
         .pill { display: inline-flex; align-items: center; gap: 8px; padding: 10px 15px; border-radius: 999px; border: 1px solid #047857; background: #0f172a; color: #ffffff; font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: 0 10px 28px rgba(15,23,42,.26); }
         .pill:hover { background: #1e293b; }
         .dot { width: 9px; height: 9px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
-        .panel { width: 356px; max-width: calc(100vw - 24px); background: #ffffff; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 20px 44px rgba(15,23,42,.22); overflow: hidden; color: #0f172a; }
+        .panel { width: 356px; max-width: calc(100vw - 36px); background: #ffffff; border: 1px solid #e2e8f0; border-radius: 18px; box-shadow: 0 20px 44px rgba(15,23,42,.22); overflow: hidden; color: #0f172a; }
         .hdr { display: flex; align-items: center; justify-content: space-between; padding: 12px 15px; background: #0f172a; color: #ffffff; }
         .brand { font-weight: 800; font-size: 13px; letter-spacing: 0.04em; color: #6ee7b7; }
         .close { background: transparent; border: none; color: #cbd5e1; font-size: 18px; cursor: pointer; line-height: 1; padding: 2px 6px; }
-        .body { padding: 14px 15px; max-height: 410px; overflow-y: auto; }
+        .body { padding: 14px 15px; max-height: min(410px, 70vh); overflow-wrap: anywhere; overflow-y: auto; }
         .verdict { padding: 10px 12px; border-radius: 12px; background: #ecfdf5; border: 1px solid #a7f3d0; font-size: 12px; font-weight: 600; color: #065f46; margin-bottom: 10px; }
         .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
         .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 7px 8px; }
@@ -160,23 +174,44 @@
     const wrap = ensureWidgetRoot();
     const product = res?.product || null;
     const webBase = res?.webBase || 'https://compario-nine.vercel.app';
-    const listings = Array.isArray(product?.listings)
-      ? [...product.listings].sort((a, b) => a.price - b.price)
-      : Array.isArray(res?.liveResults)
-        ? [...res.liveResults].sort((a, b) => a.price - b.price)
-        : [];
+    // Search hits can be accessories or other variants. Only the tracked
+    // product's matched offers can establish a saving over the open page.
+    const similar = !product && Array.isArray(res?.liveResults);
+    const candidates = similar ? res.liveResults : product?.listings;
+    const listings = (Array.isArray(candidates) ? candidates : []).filter(offer => {
+      if (typeof offer?.store !== 'string' || !offer.store.trim() || offer.inStock === false || !isAvailableInr(offer)) return false;
+      const link = safeUrl(offer.canonicalUrl || offer.url || offer.affiliateUrl);
+      if (link === '#' || !/^INR$/i.test(offer.currency || 'INR')) return false;
+      const host = new URL(link).hostname.replace(/\.$/, '');
+      if (/\b(?:desertcart|ubuy|mygsm|etoren)\b|\.(?:ae|sa)\b/i.test(host + ' ' + offer.store)) return false;
+      const price = Number(offer.price);
+      return Number.isFinite(price) && price > 0 &&
+        (similar || (price >= extracted.price * 0.55 && price <= extracted.price * 1.55));
+    }).map(offer => ({ ...offer, price: Math.round(offer.price) })).sort((a, b) => a.price - b.price);
 
-    const bestPrice = listings[0]?.price || product?.currentBestPrice || extracted.price;
-    const bestStore = listings[0]?.store || product?.currentBestStore || extracted.store;
-    const saving = Math.max(0, extracted.price - bestPrice);
+    const stores = new Map([[extracted.store.toLowerCase(), extracted]]);
+    if (!similar) {
+      for (const listing of listings) {
+        const key = listing.store.trim().toLowerCase();
+        if (!stores.has(key)) stores.set(key, listing);
+      }
+    }
+    const best = [...stores.values()].reduce((a, b) => a.price <= b.price ? a : b);
+    const bestPrice = best.price;
+    const bestStore = best.store;
+    const saving = extracted.price - bestPrice;
 
     let pillLabel = 'Compario: Best Price Checked';
     if (!res?.ok) {
       pillLabel = 'Compario: Compare Live Prices';
-    } else if (saving > 50) {
+    } else if (similar) {
+      pillLabel = 'Compario: Similar products';
+    } else if (stores.size === 1) {
+      pillLabel = 'Compario: Track this price';
+    } else if (saving > 0) {
       pillLabel = `Compario: Save ₹${saving.toLocaleString('en-IN')} on ${bestStore}`;
-    } else if (listings.length > 1) {
-      pillLabel = `Compario: Best across ${listings.length} stores (₹${bestPrice.toLocaleString('en-IN')})`;
+    } else if (stores.size > 1) {
+      pillLabel = `Compario: Best across ${stores.size} stores (₹${bestPrice.toLocaleString('en-IN')})`;
     }
 
     if (!expanded) {
@@ -207,7 +242,11 @@
     verdict.className = 'verdict';
     if (!res?.ok) {
       verdict.textContent = res?.error || 'Click below to open full comparison on Compario.';
-    } else if (saving > 50) {
+    } else if (similar) {
+      verdict.textContent = 'Similar products · Check the model and variant before comparing.';
+    } else if (stores.size === 1) {
+      verdict.textContent = 'No other matching store offers found.';
+    } else if (saving > 0) {
       verdict.textContent = `Cheaper deal found: ${bestStore} at ₹${bestPrice.toLocaleString('en-IN')} (Save ₹${saving.toLocaleString('en-IN')} vs current page)`;
     } else {
       verdict.textContent = `Lowest verified price: ₹${bestPrice.toLocaleString('en-IN')} at ${bestStore}`;
@@ -218,7 +257,7 @@
       const stats = document.createElement('div');
       stats.className = 'stats';
       const items = [
-        ['Best Now', `₹${Number(product.currentBestPrice || bestPrice).toLocaleString('en-IN')}`],
+        ['Best Now', `₹${bestPrice.toLocaleString('en-IN')}`],
         ['Tracked Avg', product.avgPrice90D > 0 ? `₹${Number(product.avgPrice90D).toLocaleString('en-IN')}` : 'New'],
         ['All-Time Low', product.lowestPrice > 0 ? `₹${Number(product.lowestPrice).toLocaleString('en-IN')}` : 'New'],
       ];
@@ -240,7 +279,7 @@
     if (listings.length > 0) {
       for (const offer of listings.slice(0, 6)) {
         const row = document.createElement('div');
-        row.className = `row${offer.price === bestPrice ? ' best' : ''}`;
+        row.className = `row${!similar && offer.price === bestPrice ? ' best' : ''}`;
         const st = document.createElement('span');
         st.className = 'store';
         st.textContent = offer.store || 'Store';
@@ -292,6 +331,10 @@
     const href = window.location.href;
     if (href === lastAnalyzedUrl) return;
 
+    if (lastAnalyzedUrl) {
+      removeWidget();
+      lastAnalyzedUrl = '';
+    }
     const extracted = extractVisibleProduct();
     if (!extracted) return;
     lastAnalyzedUrl = href;
@@ -307,6 +350,7 @@
         },
       },
       (res) => {
+        if (window.location.href !== href) return;
         if (ext.runtime?.lastError) {
           renderDataPanel(extracted, { ok: false, error: ext.runtime.lastError.message }, false);
           return;

@@ -20,7 +20,7 @@ function loadSavedVenues(): string[] {
 
 export function useNearbyFoodSearch() {
   const [dishInput, setDishInput] = useState('');
-  const [areaInput, setAreaInput] = useState('Connaught Place, New Delhi');
+  const [areaInput, setAreaInput] = useState('');
   const [venueType, setVenueType] = useState<FoodVenueType>('all');
   const [sortMode, setSortMode] = useState<SortMode>('best-price');
   const [showAllPlaces, setShowAllPlaces] = useState(false);
@@ -30,7 +30,6 @@ export function useNearbyFoodSearch() {
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState('');
-  const [locationBannerDismissed, setLocationBannerDismissed] = useState(false);
   const autoGeoCheckedRef = useRef(false);
   const [submittedSearch, setSubmittedSearch] = useState<{
     area: string;
@@ -39,7 +38,7 @@ export function useNearbyFoodSearch() {
     lat: number | null;
     lng: number | null;
   }>({
-    area: 'Connaught Place, New Delhi',
+    area: '',
     query: '',
     venueType: 'all',
     lat: null,
@@ -77,13 +76,10 @@ export function useNearbyFoodSearch() {
         lng: submittedSearch.lng,
         limit: 18,
       });
-      if (res.resolvedArea && !submittedSearch.area) {
-        setAreaInput(res.resolvedArea);
-      }
       return res;
     },
     enabled: Boolean(
-      submittedSearch.area || submittedSearch.query || submittedSearch.lat !== null
+      submittedSearch.area || submittedSearch.lat !== null
     ),
     staleTime: 10 * 60 * 1000,
     retry: 1,
@@ -224,7 +220,11 @@ export function useNearbyFoodSearch() {
     setSelectedRestaurant(null);
     setShowAllPlaces(false);
     const trimmedArea = areaInput.trim();
-    const useCoords = !trimmedArea && coords ? coords : null;
+    if (!trimmedArea && !coords) {
+      setGeoError('Enter a city or choose your current location.');
+      return;
+    }
+    const useCoords = coords;
     setSubmittedSearch({
       area: trimmedArea,
       query: dishInput.trim(),
@@ -236,8 +236,7 @@ export function useNearbyFoodSearch() {
 
   // Sort and filter restaurants cleanly for the 2-column grid
   const sortedCards = useMemo(() => {
-    const base = showAllPlaces ? restaurants : restaurants.slice(0, 8);
-    const enriched = base.map((rest) => ({
+    const enriched = restaurants.map((rest) => ({
       rest,
       compared: venueCompareMap.get(rest.id) || venueCompareMap.get(rest.name) || null,
     }));
@@ -247,7 +246,7 @@ export function useNearbyFoodSearch() {
         ? enriched.filter(({ rest }) => savedVenueIds.includes(rest.id))
         : enriched;
 
-    return [...filtered].sort((a, b) => {
+    const ranked = filtered.sort((a, b) => {
       if (sortMode === 'nearby') {
         const da = a.rest.distanceKm ?? 9999;
         const db = b.rest.distanceKm ?? 9999;
@@ -260,15 +259,13 @@ export function useNearbyFoodSearch() {
         if (rb !== ra) return rb - ra;
         return (b.rest.ratingCount || 0) - (a.rest.ratingCount || 0);
       }
-      // best-price (default): venues with verified savings & lowest price first
-      const sa = a.compared?.cardComparison?.savingsAmount || 0;
-      const sb = b.compared?.cardComparison?.savingsAmount || 0;
-      if (sb !== sa) return sb - sa;
-      const pa = a.compared?.cardComparison?.cheapestPrice ?? 999999;
-      const pb = b.compared?.cardComparison?.cheapestPrice ?? 999999;
+      // Unknown prices stay behind comparable offers.
+      const pa = a.compared?.cardComparison?.cheapestPrice || Infinity;
+      const pb = b.compared?.cardComparison?.cheapestPrice || Infinity;
       if (pa !== pb) return pa - pb;
       return (b.rest.rating || 0) - (a.rest.rating || 0);
     });
+    return showAllPlaces ? ranked : ranked.slice(0, 8);
   }, [restaurants, showAllPlaces, venueCompareMap, sortMode, savedVenueIds]);
 
   const lowestVerifiedOffer = useMemo(() => {
@@ -293,7 +290,7 @@ export function useNearbyFoodSearch() {
   return {
     dishInput, setDishInput, areaInput, setAreaInput, venueType, setVenueType, sortMode,
     setSortMode, showAllPlaces, setShowAllPlaces, savedVenueIds, rideKey, coords,
-    setCoords, geoLoading, geoError, locationBannerDismissed, setLocationBannerDismissed,
+    setCoords, geoLoading, geoError,
     submittedSearch, setSubmittedSearch, setSelectedRestaurant, toggleSaveVenue,
     nearbyQuery, restaurants, activeRestaurant, compareNearbyQuery, venueCompareMap,
     platformsQuery, handleUseGps, handleSearchSubmit, sortedCards, lowestVerifiedOffer,

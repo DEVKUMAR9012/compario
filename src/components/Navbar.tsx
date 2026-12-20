@@ -186,12 +186,12 @@ export default function Navbar() {
 
   if (isHome) {
     return (
-      <nav className="w-full bg-[#f7fbfa]">
-        <div className="max-w-6xl mx-auto px-5 sm:px-8">
-          <div className="flex h-20 items-center justify-between gap-5">
-            <Logo />
+      <nav className="relative z-30 w-full border-b border-slate-100 bg-white">
+        <div className="max-w-[1224px] mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex h-16 items-center justify-between gap-2 sm:h-20">
+            <Logo className="max-sm:gap-1" iconClassName="size-6 sm:size-8" textClassName="text-[18px] sm:text-[26px]" />
 
-            <div className="hidden items-center gap-7 text-sm font-medium text-slate-600 lg:flex">
+            <div className="hidden items-center gap-5 text-sm font-medium text-slate-600 xl:flex">
               <a href="#features" className="hover:text-slate-950 transition-colors">Features</a>
               <Link to="/categories" className={`transition-colors ${isActivePath('/categories') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Categories</Link>
               <Link to="/compare" className={`transition-colors ${isActivePath('/compare') ? 'text-emerald-700' : 'hover:text-slate-950'}`}>Compare</Link>
@@ -206,7 +206,7 @@ export default function Navbar() {
                 type="button"
                 onClick={() => openCommandPalette()}
                 aria-label="Search products"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-700 lg:hidden"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-700 xl:hidden"
               >
                 <Search className="h-4 w-4" />
               </button>
@@ -215,7 +215,7 @@ export default function Navbar() {
                 onClick={() => setMobileMenuOpen((open) => !open)}
                 aria-expanded={mobileMenuOpen}
                 aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-700 lg:hidden"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 hover:border-emerald-300 hover:text-emerald-700 xl:hidden"
               >
                 {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
               </button>
@@ -230,14 +230,15 @@ export default function Navbar() {
                   Log in
                 </button>
               ) : null}
-              <Link to="/search" className="rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-800 sm:px-5">
+              <Link to="/search" className="hidden sm:inline-flex rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-800 sm:px-5">
                 Get Started
               </Link>
             </div>
           </div>
           {mobileMenuOpen && (
-            <div className="grid gap-1 border-t border-slate-200 py-3 text-sm font-medium text-slate-700 lg:hidden">
+            <div className="grid gap-1 border-t border-slate-200 py-3 text-sm font-medium text-slate-700 xl:hidden">
               {[
+                ...(!user ? [['/login', 'Log in']] : []),
                 ['/categories', 'Categories'],
                 ['/compare', 'Compare'],
                 ['/food', 'Food'],
@@ -267,10 +268,10 @@ export default function Navbar() {
       <div className="max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16 sm:h-20">
           {/* Logo */}
-          <Logo />
+          <Logo className="max-sm:gap-1" iconClassName="size-6 sm:size-8" textClassName="text-[18px] sm:text-[26px]" />
 
           {/* Search Bar */}
-          <form onSubmit={handleSearch} className="hidden md:flex flex-1 max-w-xl mx-8 relative group">
+          <form onSubmit={handleSearch} className="hidden md:flex min-w-0 flex-1 max-w-xl mx-4 relative group">
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
               <Search className="h-5 w-5 text-text-secondary group-focus-within:text-primary transition-colors" />
             </div>
@@ -278,21 +279,22 @@ export default function Navbar() {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Paste product URL or search live products..."
-              className="block w-full pl-10 pr-28 py-2.5 bg-background border border-transparent rounded-xl text-sm placeholder-text-secondary focus:border-primary focus:bg-surface focus:ring-1 focus:ring-primary outline-none transition-all duration-200"
+              aria-label="Search products or paste a product link"
+              placeholder="Search or paste link"
+              className="block w-full pl-10 pr-3 lg:pr-14 xl:pr-28 py-2.5 bg-background border border-transparent rounded-xl text-sm placeholder-text-secondary focus:border-primary focus:bg-surface focus:ring-1 focus:ring-primary outline-none transition-all duration-200"
             />
             <div className="absolute inset-y-0 right-0 pr-2.5 flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => openCommandPalette()}
                 title="Open Quick Search Palette (Ctrl+K / Cmd+K)"
-                className="hidden sm:inline-flex items-center text-[10px] font-semibold text-slate-500 hover:text-emerald-700 bg-white border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
+                className="hidden lg:inline-flex items-center text-[10px] font-semibold text-slate-500 hover:text-emerald-700 bg-white border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
               >
                 ⌘K
               </button>
               <button
                 type="submit"
-                className="hidden sm:flex items-center gap-1 text-[10px] font-semibold text-text-secondary hover:text-primary bg-surface border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
+                className="hidden xl:flex items-center gap-1 text-[10px] font-semibold text-text-secondary hover:text-primary bg-surface border border-border rounded px-1.5 py-0.5 shadow-sm transition-colors cursor-pointer"
               >
                 <span>Search</span>
               </button>
@@ -300,7 +302,7 @@ export default function Navbar() {
           </form>
 
           {/* Navigation Links */}
-          <div className="hidden lg:flex items-center gap-6">
+          <div className="hidden xl:flex items-center gap-5">
             <Link to="/categories" className={`text-sm font-medium transition-colors ${isActivePath('/categories') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Categories</Link>
             <Link to="/compare" className={`text-sm font-medium transition-colors ${isActivePath('/compare') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Compare</Link>
             <Link to="/food" className={`text-sm font-medium transition-colors ${isActivePath('/food') ? 'text-emerald-700' : 'text-text-secondary hover:text-text-primary'}`}>Food</Link>
@@ -309,7 +311,7 @@ export default function Navbar() {
           </div>
 
           {/* Action Icons */}
-          <div className="flex items-center gap-2 sm:gap-4 ml-4 lg:ml-8">
+          <div className="flex items-center gap-1 sm:gap-3 ml-1 lg:ml-4">
             <button
               type="button"
               onClick={() => openCommandPalette()}
@@ -323,7 +325,7 @@ export default function Navbar() {
               onClick={() => setMobileMenuOpen((open) => !open)}
               aria-expanded={mobileMenuOpen}
               aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border text-text-secondary transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 lg:hidden"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-border text-text-secondary transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 xl:hidden"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -332,7 +334,7 @@ export default function Navbar() {
             </Link>
             <Link
               to="/alerts"
-              className={`p-2 rounded-full transition-colors ${location.pathname === '/alerts'
+              className={`hidden min-[390px]:block p-2 rounded-full transition-colors ${location.pathname === '/alerts'
                 ? 'text-emerald-700 bg-emerald-50'
                 : 'text-text-secondary hover:text-emerald-700 hover:bg-emerald-50'
                 }`}
@@ -353,7 +355,7 @@ export default function Navbar() {
                 type="button"
                 id="navbar-signin-btn"
                 onClick={() => navigate('/login')}
-                className="flex items-center gap-2 p-1.5 pr-4 text-text-secondary hover:text-text-primary hover:bg-background rounded-full transition-colors border border-transparent hover:border-border"
+                className="flex items-center gap-2 p-1.5 sm:pr-4 text-text-secondary hover:text-text-primary hover:bg-background rounded-full transition-colors border border-transparent hover:border-border"
               >
                 <div className="bg-background border border-border p-1.5 rounded-full">
                   <User className="w-4 h-4 text-text-secondary" />
@@ -364,8 +366,10 @@ export default function Navbar() {
           </div>
         </div>
         {mobileMenuOpen && (
-          <div className="grid gap-1 border-t border-border py-3 text-sm font-medium lg:hidden">
+          <div className="grid gap-1 border-t border-border py-3 text-sm font-medium xl:hidden">
             {[
+              ['/alerts', 'Alerts'],
+              ['/wishlist', 'Wishlist'],
               ['/categories', 'Categories'],
               ['/compare', 'Compare'],
               ['/food', 'Food'],

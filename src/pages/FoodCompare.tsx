@@ -1,19 +1,18 @@
 import '../components/food-motion.css';
 import { useFoodComparison } from './food/useFoodComparison';
-import { FoodSky, AnimatedWords, ScooterRoad } from '../components/FoodMotion';
+import { FoodBowl } from './food/FoodBowl';
 import {
   UtensilsCrossed,
   Puzzle,
-  ChevronUp,
   ChevronDown,
   Navigation,
   Loader2,
-  Sparkles,
   Search,
   MapPin,
   CheckCircle2,
   TrendingDown,
   Star,
+  Sparkles,
   Heart,
   ExternalLink,
 } from 'lucide-react';
@@ -39,192 +38,75 @@ export default function FoodCompare() {
   const {
     dishInput, setDishInput, areaInput, setAreaInput, setVenueType, sortMode,
     setSortMode, showAllPlaces, setShowAllPlaces, savedVenueIds, rideKey, coords,
-    setCoords, geoLoading, geoError, locationBannerDismissed, setLocationBannerDismissed,
+    setCoords, geoLoading, geoError,
     submittedSearch, setSubmittedSearch, setSelectedRestaurant, nearbyQuery, restaurants,
     activeRestaurant, compareNearbyQuery, platformsQuery, handleUseGps, handleSearchSubmit,
     sortedCards, lowestVerifiedOffer, extensionCarts, useExtensionCarts,
-    setUseExtensionCarts, breakdownRef, showExtensionGuide, setShowExtensionGuide,
+    setUseExtensionCarts, breakdownRef,
     prefillDishFromSnippet,
   } = model;
+  const hasArea = Boolean(submittedSearch.area || submittedSearch.lat !== null);
   return (
-    <div className="space-y-6 pb-20">
-      {/* Top Hero: Location + Craving Search */}
-      <section className="relative isolate overflow-hidden rounded-3xl border border-slate-200 bg-white p-5 sm:p-7 shadow-sm">
-        <FoodSky />
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-5">
-          <div>
-            <div className="fm-pop inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold mb-2.5">
-              <UtensilsCrossed className="w-3.5 h-3.5" />
-              <span>Compario Food Price Intelligence</span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
-              <AnimatedWords text="Compare Nearby Hotels & Restaurants Across Swiggy, Zomato & Magicpin" />
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-3xl">
-              Side-by-side platform prices, cheapest deal highlights, and shareable customer checkout breakdown.
-            </p>
+    <div className="food-page mx-auto max-w-[1160px] space-y-5 pb-16">
+      <section className="relative isolate rounded-3xl border border-emerald-100 bg-gradient-to-br from-[#f3fbf8] to-[#def8ed] p-4 sm:p-7 lg:p-9">
+        <FoodBowl key={rideKey} />
+        <div className="relative mb-5 sm:mb-7">
+          <div className="mb-3 inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-[.15em] text-emerald-800">
+            <UtensilsCrossed className="size-4" /> Compario Food
           </div>
-
-          <button
-            type="button"
-            onClick={() => setShowExtensionGuide((v) => !v)}
-            className="inline-flex items-center gap-2 self-start lg:self-center rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer shrink-0"
-          >
-            <Puzzle className="w-4 h-4" />
-            <span>Auto-Sync Swiggy / Zomato Carts</span>
-            {showExtensionGuide ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
+          <h1 className="max-w-[70%] text-[clamp(1.7rem,5.2vw,3.3rem)] font-bold leading-[1.08] tracking-[-.05em] text-[#0b132b]">
+            One craving. <span className="block text-emerald-700 lg:inline">Best price.</span>
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-slate-600 min-[400px]:max-w-[65%] sm:text-base">
+            Compare nearby restaurants on Swiggy, Zomato and Magicpin.
+          </p>
         </div>
-
-        {/* Location Permission Banner */}
-        {!coords && !locationBannerDismissed && (
-          <div className="mb-4 rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-white to-emerald-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700 shrink-0">
-                <Navigation className="w-4 h-4" />
-              </div>
-              <div>
-                <p className="text-xs sm:text-sm font-bold text-slate-900">
-                  Allow Location for Exact Nearby Restaurants &amp; Hotels
-                </p>
-                <p className="text-xs text-slate-600">
-                  Auto-detect your street, sort by distance (km), and find the cheapest platform around you.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleUseGps}
-                disabled={geoLoading}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {geoLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Navigation className="w-3.5 h-3.5" />}
-                <span>Use My Location</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLocationBannerDismissed(true)}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                Skip
-              </button>
-            </div>
-          </div>
-        )}
-
-        {showExtensionGuide && (
-          <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 text-xs text-slate-700 space-y-2">
-            <p className="font-bold text-emerald-900 text-sm flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-700" />
-              Auto-Read Live Swiggy &amp; Zomato Carts (Just Like BuyHatke)
-            </p>
-            <p>
-              Install the included Chrome Extension (<a href="/downloads/compario-extension.zip" download="compario-extension.zip" className="font-semibold text-emerald-800 underline">Download compario-extension.zip</a> or load unpacked <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">C:\Compario\extension</code> in <code className="bg-white px-1.5 py-0.5 rounded border border-emerald-200">chrome://extensions</code>) to auto-read dish prices, GST &amp; delivery fees from your open Zomato/Swiggy tabs right here.
-            </p>
-          </div>
-        )}
-
-        <form onSubmit={handleSearchSubmit} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={dishInput}
-              onChange={(e) => setDishInput(e.target.value)}
-              placeholder="Search dish or restaurant (e.g. Biryani, Pizza, Dosa)..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 text-sm text-slate-900 focus:bg-white focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
-            />
-          </div>
-
-          <div className="md:col-span-4 relative">
-            <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={areaInput}
-              onChange={(e) => {
-                setAreaInput(e.target.value);
-                if (e.target.value.trim()) setCoords(null);
-              }}
-              placeholder="Area or city (e.g. Sector 18 Noida)"
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 text-sm text-slate-900 focus:bg-white focus:border-emerald-600 focus:ring-1 focus:ring-emerald-600 outline-none"
-            />
-          </div>
-
-          <div className="md:col-span-3 flex gap-2">
-            <button
-              type="button"
-              onClick={handleUseGps}
-              disabled={geoLoading}
-              title="Detect GPS location"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-emerald-400 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0 disabled:opacity-60"
-            >
-              {geoLoading ? <Loader2 className="w-4 h-4 animate-spin text-emerald-700" /> : <Navigation className="w-4 h-4 text-emerald-700" />}
-              <span>GPS</span>
-            </button>
-
-            <button
-              type="submit"
-              disabled={nearbyQuery.isFetching}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {nearbyQuery.isFetching ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Searching…</span>
-                </>
-              ) : (
-                <>
-                  <Search className="w-4 h-4" />
-                  <span>Find Deals</span>
-                </>
-              )}
+        <form onSubmit={handleSearchSubmit} className="relative grid gap-1.5 rounded-2xl border border-emerald-900/10 bg-white p-2 shadow-[0_8px_28px_-10px_#064e3b35] md:grid-cols-[1.1fr_1fr_auto]">
+          <label className="flex min-w-0 items-center gap-2 rounded-xl px-3 focus-within:ring-2 focus-within:ring-emerald-600">
+            <Search className="size-5 shrink-0 text-slate-400" />
+            <input type="search" aria-label="Dish or restaurant" value={dishInput}
+              onChange={e => setDishInput(e.target.value)} placeholder="Dish or restaurant"
+              className="h-12 min-w-0 flex-1 bg-transparent text-base text-slate-900 outline-none" />
+          </label>
+          <div className="flex min-w-0 items-center gap-2 border-t border-slate-200 pl-3 pr-1 focus-within:rounded-xl focus-within:ring-2 focus-within:ring-emerald-600 md:border-l md:border-t-0">
+            <MapPin className="size-5 shrink-0 text-emerald-700" />
+            <input type="text" aria-label="Delivery area or city" required={!coords}
+              value={areaInput} onChange={e => { setAreaInput(e.target.value); setCoords(null); }}
+              placeholder={coords ? 'Current location' : 'Area or city'}
+              className="h-12 min-w-0 flex-1 bg-transparent text-base text-slate-900 outline-none" />
+            <button type="button" onClick={handleUseGps} disabled={geoLoading} aria-label="Use my location" title="Use my location"
+              className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100">
+              {geoLoading ? <Loader2 className="size-4 animate-spin" /> : <Navigation className="size-4" />}
             </button>
           </div>
+          <button type="submit" disabled={nearbyQuery.isFetching || geoLoading}
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-emerald-700 px-6 text-sm font-semibold text-white transition-colors hover:bg-emerald-800 disabled:opacity-70">
+            {nearbyQuery.isFetching ? <Loader2 className="size-4 animate-spin" /> : <Search className="size-4" />}
+            {nearbyQuery.isFetching ? 'Searching…' : 'Find food'}
+          </button>
         </form>
-
-        {geoError && <p className="mt-2 text-xs text-red-600 font-medium">{geoError}</p>}
-
-        {/* Quick Craving Pills + Venue Type + Areas */}
-        <div className="mt-4 flex flex-col gap-2.5 border-t border-slate-100 pt-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
-              Cravings:
-            </span>
-            <button
-              type="button"
+        {geoError && <p role="alert" className="mt-3 text-sm text-red-700">{geoError}</p>}
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          {['', ...QUICK_CRAVINGS].map(craving => (
+            <button key={craving} type="button" aria-pressed={dishInput.toLowerCase() === craving.toLowerCase()}
               onClick={() => {
-                setDishInput('');
+                setDishInput(craving);
                 setSelectedRestaurant(null);
-                setSubmittedSearch((prev) => ({ ...prev, query: '' }));
+                setShowAllPlaces(false);
+                if (areaInput.trim() || coords) setSubmittedSearch(prev => ({
+                  ...prev, query: craving, area: coords ? '' : areaInput.trim(), lat: coords?.lat ?? null, lng: coords?.lng ?? null,
+                }));
               }}
-              className={`fm-chip px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${submittedSearch.query === ''
-                ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300'
-                }`}
-            >
-              Everything Nearby
+              className="fm-chip rounded-full border border-emerald-900/10 bg-white/80 px-3 py-2 text-xs font-medium text-slate-700 hover:border-emerald-400 aria-pressed:bg-slate-900 aria-pressed:text-white">
+              {craving || 'All dishes'}
             </button>
-            {QUICK_CRAVINGS.map((craving) => (
-              <button
-                key={craving}
-                type="button"
-                onClick={() => {
-                  setDishInput(craving);
-                  setSelectedRestaurant(null);
-                  setSubmittedSearch((prev) => ({ ...prev, query: craving }));
-                }}
-                className={`fm-chip px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${submittedSearch.query.toLowerCase() === craving.toLowerCase()
-                  ? 'bg-emerald-700 text-white border-emerald-700 shadow-sm'
-                  : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-300 hover:text-emerald-800'
-                  }`}
-              >
-                {craving}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          ))}
+        </div>
+        <details className="group mt-4">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-xs font-semibold text-emerald-800">
+            Areas &amp; venue types <ChevronDown className="size-4 group-open:rotate-180" />
+          </summary>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
                 Show:
@@ -281,9 +163,19 @@ export default function FoodCompare() {
               ))}
             </div>
           </div>
-        </div>
-        <ScooterRoad rideKey={rideKey} />
+        </details>
       </section>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm font-semibold text-emerald-700">
+        <a href="#food-cart" className="hover:underline">Compare checkout totals ↓</a>
+        <details className="group relative">
+          <summary className="flex cursor-pointer list-none items-center gap-2">
+            <Puzzle className="size-4" /> Sync browser carts <ChevronDown className="size-4 group-open:rotate-180" />
+          </summary>
+          <p className="mt-2 max-w-md text-sm font-normal leading-relaxed text-slate-600">
+            <a href="/extension" className="font-semibold text-emerald-700 underline">Install the desktop extension</a>, then open the same order on each delivery site. Return here to compare captured bills.
+          </p>
+        </details>
+      </div>
 
       {/* Extension Cart Sync Notice */}
       {extensionCarts.length > 0 && (
@@ -309,7 +201,7 @@ export default function FoodCompare() {
         </section>
       )}
 
-      {/* Summary + Sort Bar (Screenshot Top Strip) */}
+      {hasArea && <>
       <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
         <div className="text-xs sm:text-sm text-slate-700 font-medium">
           {nearbyQuery.isLoading ? (
@@ -344,7 +236,7 @@ export default function FoodCompare() {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-full border border-slate-200 bg-slate-100/80 p-1 self-start md:self-auto shrink-0">
+        <div className="flex max-w-full flex-wrap items-center gap-1 rounded-2xl bg-slate-100 p-1 self-start md:self-auto md:shrink-0">
           {(
             [
               ['best-price', 'Best price', TrendingDown],
@@ -361,12 +253,12 @@ export default function FoodCompare() {
                 key={mode}
                 type="button"
                 onClick={() => setSortMode(mode)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all cursor-pointer ${active
+                className={`inline-flex items-center gap-1 rounded-xl px-2 py-2 sm:px-3.5 text-xs font-semibold transition-all cursor-pointer ${active
                   ? 'bg-emerald-700 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-950'
                   }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="hidden size-3.5 sm:block" />
                 <span>{label}</span>
               </button>
             );
@@ -416,21 +308,21 @@ export default function FoodCompare() {
         </section>
       )}
 
-      {/* Detailed Breakdown + Customer Deal Card + Exact Cart Comparator */}
+      </>}
       <section
         id="breakdown-panel"
         ref={breakdownRef}
-        className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-2"
+        className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start pt-2 scroll-mt-24"
       >
         {/* Left: Live Platform Breakdown & BuyHatke Verdict */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-3xl p-6 shadow-sm space-y-4">
+        {activeRestaurant && <div className="min-w-0 xl:col-span-5 bg-white border border-slate-200 rounded-3xl p-4 sm:p-6 shadow-sm space-y-4">
           <div className="flex items-start justify-between gap-2">
             <div>
               <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
                 Selected Breakdown
               </span>
               <h2 className="text-lg font-bold text-slate-950">
-                {activeRestaurant ? activeRestaurant.name : 'Select a Restaurant Above'}
+                {activeRestaurant.name}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Live Swiggy, Zomato, Magicpin, EatSure &amp; direct site check
@@ -443,11 +335,7 @@ export default function FoodCompare() {
             )}
           </div>
 
-          {!activeRestaurant ? (
-            <p className="text-xs text-slate-500 py-8 text-center">
-              Click <strong>Compare breakdown</strong> on any restaurant card above to inspect its full platform breakdown.
-            </p>
-          ) : platformsQuery.isLoading ? (
+          {platformsQuery.isLoading ? (
             <div className="py-10 text-center">
               <Loader2 className="w-7 h-7 animate-spin text-emerald-700 mx-auto mb-2" />
               <p className="text-xs text-slate-500">
@@ -531,7 +419,7 @@ export default function FoodCompare() {
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Right: Customer Result Card & Final Checkout Cart Calculator */}
         <FoodCartCalculatorPanel {...model} />

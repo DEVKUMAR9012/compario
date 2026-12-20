@@ -4,7 +4,7 @@ export const PLATFORM_META: Record<
 > = {
   Swiggy: { dotClass: 'bg-orange-500', badgeText: 'Swiggy' },
   Zomato: { dotClass: 'bg-rose-600', badgeText: 'Zomato' },
-  Magicpin: { dotClass: 'bg-violet-600', badgeText: 'Magicpin' },
+  Magicpin: { dotClass: 'bg-emerald-600', badgeText: 'Magicpin' },
 };
 
 export function formatInr(val: number) {
