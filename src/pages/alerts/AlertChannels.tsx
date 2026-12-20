@@ -66,7 +66,9 @@ export function AlertChannels({
           )}
         </div>
 
-        {/* 2. WhatsApp Alerts Channel */}
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-700">Optional WhatsApp alert provider</summary>
+          <p className="text-xs text-slate-600">Separate from sharing and manual phone verification. Provider charges may apply.</p>
         <div className="rounded-xl border border-border bg-background/50 p-3.5 space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -156,30 +158,24 @@ export function AlertChannels({
                 <div>
                   <div className="flex items-center gap-1.5">
                     <input
-                      type="text"
+                      type="password"
                       value={waKeyInput}
                       onChange={(e) => setWaKeyInput(e.target.value)}
-                      placeholder="Optional CallMeBot API Key (for free auto messages)"
+                      placeholder="Optional CallMeBot API key"
                       className="flex-1 min-w-0 rounded-lg border border-border bg-white px-3 py-1.5 text-xs text-text-primary outline-none focus:border-emerald-600"
                     />
                     <button
                       type="button"
                       onClick={() => setShowWaHelp((v) => !v)}
                       className="p-1.5 text-text-secondary hover:text-emerald-700 cursor-pointer"
-                      title="How to get a free CallMeBot WhatsApp API key"
+                      title="About automated WhatsApp alerts"
                     >
                       <HelpCircle className="w-4 h-4" />
                     </button>
                   </div>
                   {showWaHelp && (
                     <p className="mt-1.5 text-[11px] text-text-secondary leading-relaxed bg-white border border-border rounded-lg p-2">
-                      Free instant WhatsApp alerts: add <strong>+34 644 71 81 99</strong> to
-                      contacts, message{' '}
-                      <code className="bg-slate-100 px-1 rounded">
-                        I allow callmebot to send me messages
-                      </code>{' '}
-                      on WhatsApp, then paste the returned API key here (or set WhatsApp Cloud
-                      / Twilio keys in <code className="bg-slate-100 px-1 rounded">server/.env</code>).
+                      Use your existing provider key only for automated notifications. For phone verification, go to Dashboard. You can share deals without a key.
                     </p>
                   )}
                 </div>
@@ -207,6 +203,8 @@ export function AlertChannels({
           )}
         </div>
 
+        </details>
+
         {/* 3. Telegram Bot Channel */}
         <div className="rounded-xl border border-border bg-background/50 p-3.5 space-y-3">
           <div className="flex items-start justify-between gap-2">
@@ -233,11 +231,17 @@ export function AlertChannels({
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-text-secondary mt-0.5 truncate">
-                  {telegram?.chatId
-                    ? `Bot: @${telegram.botUsername} • Chat ID ${telegram.chatId}`
-                    : `Message @userinfobot for ID, then start @${telegram?.botUsername || 'ComparioPriceBot'}`}
+                <p className="text-xs text-text-secondary mt-0.5">
+                  {!telegram?.botConfigured ? 'Bot delivery is unavailable.'
+                    : telegram.chatId ? `Chat ID ${telegram.chatId}`
+                    : 'Start the bot, then enter your Telegram chat ID.'}
                 </p>
+                {telegram?.botConfigured && telegram.botUsername && (
+                  <a href={`https://t.me/${telegram.botUsername}`} target="_blank" rel="noopener noreferrer"
+                    className="text-xs font-semibold text-emerald-700 hover:underline">
+                    Open @{telegram.botUsername} and tap Start ↗
+                  </a>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">

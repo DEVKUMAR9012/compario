@@ -82,10 +82,8 @@ export async function checkAlertsForProduct(
         const wantWhatsApp = channels.whatsapp !== false && userPrefs.whatsapp !== false;
 
         const delivery = { email: 'off', whatsapp: 'off', telegram: 'off' };
-        let anyAttempted = false;
 
         if (wantEmail && alert.userEmail) {
-          anyAttempted = true;
           try {
             const res = await sendEmailImpl({
               to: alert.userEmail,
@@ -97,7 +95,7 @@ export async function checkAlertsForProduct(
               store: storeName,
               image: product.image || '',
             });
-            delivery.email = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'sent';
+            delivery.email = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'failed';
           } catch (mailErr) {
             delivery.email = 'failed';
             console.error(`[priceMonitor] Email notify failed for ${alert.userEmail}:`, mailErr);
@@ -107,7 +105,6 @@ export async function checkAlertsForProduct(
         if (wantTelegram && alertUser?.telegramChatId) {
           const canSendTg = isTelegramConfigured() || sendTelegramImpl !== sendPriceDropTelegram;
           if (canSendTg) {
-            anyAttempted = true;
             try {
               const res = await sendTelegramImpl({
                 chatId: alertUser.telegramChatId,
@@ -119,7 +116,7 @@ export async function checkAlertsForProduct(
                 avgPrice90D: Number(product.avgPrice90D || 0),
                 store: storeName,
               });
-              delivery.telegram = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'sent';
+              delivery.telegram = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'failed';
             } catch (tgErr) {
               delivery.telegram = 'failed';
               console.error(`[priceMonitor] Telegram notify failed for ${alert.userId}:`, tgErr);
@@ -128,7 +125,6 @@ export async function checkAlertsForProduct(
         }
 
         if (wantWhatsApp && alertUser?.whatsappPhone) {
-          anyAttempted = true;
           try {
             const res = await sendWhatsAppImpl({
               phone: alertUser.whatsappPhone,
@@ -141,14 +137,15 @@ export async function checkAlertsForProduct(
               avgPrice90D: Number(product.avgPrice90D || 0),
               store: storeName,
             });
-            delivery.whatsapp = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'sent';
+            delivery.whatsapp = res?.sent ? 'sent' : res?.simulated ? 'simulated' : 'failed';
           } catch (waErr) {
             delivery.whatsapp = 'failed';
             console.error(`[priceMonitor] WhatsApp notify failed for ${alert.userId}:`, waErr);
           }
         }
 
-        if (anyAttempted || Object.values(delivery).every((v) => v === 'off')) {
+        // Keep the alert eligible for retry until a provider confirms delivery.
+        if (Object.values(delivery).includes('sent')) {
           const updatedAlert = await store.markAlertTriggered(alert.id, currentPrice, delivery);
           if (updatedAlert) {
             triggeredAlerts.push(updatedAlert);

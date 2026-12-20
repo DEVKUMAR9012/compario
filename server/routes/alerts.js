@@ -295,7 +295,7 @@ export function createAlertsRouter({
         currentPrice,
         store: storeName,
         image: sampleProduct.image || '',
-      });
+      }).catch(() => ({ sent: false, simulated: false, error: 'Email delivery failed' }));
 
       let telegramResult = { sent: false, simulated: true };
       const chatId = String(userRecord?.telegramChatId || '').trim();

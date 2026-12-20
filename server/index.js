@@ -12,6 +12,7 @@ import helmet from 'helmet';
 import { connectDB, isMongoConnected } from './db.js';
 import alertRoutes from './routes/alerts.js';
 import authRoutes from './routes/auth.js';
+import phoneRoutes from './routes/phoneVerification.js';
 import cronRoutes from './routes/cron.js';
 import dashboardRoutes from './routes/dashboard.js';
 import foodRoutes from './routes/food.js';
@@ -67,6 +68,7 @@ export function createApp() {
 
   // Routes
   app.use('/api/auth', authRoutes);
+  app.use('/api/phone-verification', phoneRoutes);
   app.use('/api/products', productRoutes);
   app.use('/api/alerts', alertRoutes);
   app.use('/api/wishlist', wishlistRoutes);

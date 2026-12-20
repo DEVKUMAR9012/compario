@@ -186,6 +186,70 @@ export async function updateUser(id, updates) {
   });
 }
 
+export async function startPhoneReview(id, phoneReview) {
+  if (assertStoreAvailable() === 'mongo') {
+    return User.findOneAndUpdate(
+      { _id: id, isVerified: true, verifiedPhone: { $exists: false } },
+      { $set: { phoneReview } }, { returnDocument: 'after' },
+    ).lean();
+  }
+  return withLocalStoreLock(data => {
+    const user = data.users.find(u => u.id === id && u.isVerified && !u.verifiedPhone);
+    if (!user) return null;
+    user.phoneReview = phoneReview;
+    return user;
+  });
+}
+
+// Resolve the exact request atomically. A cancellation, replacement or previous
+// decision invalidates the old code even if a reviewer still has the message.
+export async function decidePhoneReview({ reviewerId, recipient, phone, code, approve }) {
+  const now = new Date();
+  const decision = approve
+    ? { verifiedPhone: phone, phoneVerifiedAt: now }
+    : { phoneReview: { rejected: true } };
+  if (assertStoreAvailable() === 'mongo') {
+    const result = await User.updateOne({
+      _id: { $ne: reviewerId }, isVerified: true,
+      'phoneReview.reviewerId': reviewerId, 'phoneReview.recipient': recipient,
+      'phoneReview.phone': phone, 'phoneReview.code': code,
+      'phoneReview.expiresAt': { $gt: now },
+    }, approve ? { $set: decision, $unset: { phoneReview: 1 } } : { $set: decision });
+    return result.modifiedCount === 1;
+  }
+  return withLocalStoreLock(data => {
+    const user = data.users.find(u => {
+      const review = u.phoneReview;
+      return u.id !== reviewerId && u.isVerified && review?.reviewerId === reviewerId &&
+        review.recipient === recipient && review.phone === phone && review.code === code &&
+        new Date(review.expiresAt) > now;
+    });
+    if (!user) return false;
+    if (approve && data.users.some(u => u.id !== user.id && u.verifiedPhone === phone)) {
+      throw Object.assign(new Error('Number already linked'), { code: 11000 });
+    }
+    if (approve) delete user.phoneReview;
+    Object.assign(user, decision);
+    return true;
+  });
+}
+
+export async function clearPhoneVerification(id) {
+  if (assertStoreAvailable() === 'mongo') {
+    return User.findByIdAndUpdate(id, {
+      $unset: { verifiedPhone: 1, phoneVerifiedAt: 1, phoneReview: 1 },
+    }, { returnDocument: 'after' }).lean();
+  }
+  return withLocalStoreLock(data => {
+    const user = data.users.find(u => u.id === id);
+    if (!user) return null;
+    delete user.verifiedPhone;
+    delete user.phoneVerifiedAt;
+    delete user.phoneReview;
+    return user;
+  });
+}
+
 export async function upsertOTP(email, { otp, expiresAt, attempts = 0, purpose = 'login' }) {
   const normalized = normalizeEmail(email);
 

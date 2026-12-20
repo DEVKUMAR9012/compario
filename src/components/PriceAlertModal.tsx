@@ -42,9 +42,9 @@ export default function PriceAlertModal({
   const [alreadyBelowTarget, setAlreadyBelowTarget] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
-  const [notifyEmail, setNotifyEmail] = useState(true);
-  const [notifyWhatsApp, setNotifyWhatsApp] = useState(true);
-  const [notifyTelegram, setNotifyTelegram] = useState(true);
+  const [emailChoice, setNotifyEmail] = useState(true);
+  const [whatsappChoice, setNotifyWhatsApp] = useState(true);
+  const [telegramChoice, setNotifyTelegram] = useState(true);
   const closeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearCloseTimeout = useCallback(() => {
@@ -60,11 +60,18 @@ export default function PriceAlertModal({
   }, [clearCloseTimeout, onClose]);
 
   const { data: channels } = useQuery({
-    queryKey: ['alert-channels'],
+    queryKey: ['alert-channels', user?.id],
     queryFn: fetchAlertChannels,
     enabled: Boolean(user && isOpen),
     staleTime: 30_000,
   });
+
+  const emailReady = channels?.email.enabled && channels.email.configured;
+  const whatsappReady = channels?.whatsapp.enabled && channels.whatsapp.connected;
+  const telegramReady = channels?.telegram.enabled && channels.telegram.connected;
+  const notifyEmail = Boolean(emailReady && emailChoice);
+  const notifyWhatsApp = Boolean(whatsappReady && whatsappChoice);
+  const notifyTelegram = Boolean(telegramReady && telegramChoice);
 
   useEffect(() => {
     if (isOpen) {
@@ -74,6 +81,9 @@ export default function PriceAlertModal({
           ? Math.round(initialTargetPrice)
           : Math.max(1, Math.round(currentPrice * 0.95))
       );
+      setNotifyEmail(true);
+      setNotifyTelegram(true);
+      setNotifyWhatsApp(true);
       setSuccess(false);
       setError('');
       setAlreadyBelowTarget(false);
@@ -289,13 +299,14 @@ export default function PriceAlertModal({
                           <Mail className="w-3.5 h-3.5 text-emerald-700" />
                           <input
                             type="checkbox"
+                            disabled={!emailReady}
                             checked={notifyEmail}
                             onChange={(e) => setNotifyEmail(e.target.checked)}
                             className="accent-emerald-700 cursor-pointer"
                           />
                         </div>
                         <span className="font-semibold text-text-primary">Email</span>
-                        <span className="text-[10px] text-text-secondary truncate">{user.email}</span>
+                        <span className="text-[10px] text-text-secondary truncate">{emailReady ? user.email : 'Unavailable'}</span>
                       </label>
 
                       <label
@@ -309,6 +320,7 @@ export default function PriceAlertModal({
                           <MessageCircle className="w-3.5 h-3.5 text-emerald-700" />
                           <input
                             type="checkbox"
+                            disabled={!whatsappReady}
                             checked={notifyWhatsApp}
                             onChange={(e) => setNotifyWhatsApp(e.target.checked)}
                             className="accent-emerald-700 cursor-pointer"
@@ -316,7 +328,7 @@ export default function PriceAlertModal({
                         </div>
                         <span className="font-semibold text-text-primary">WhatsApp</span>
                         <span className="text-[10px] text-text-secondary truncate">
-                          {channels?.whatsapp.phone
+                          {whatsappReady && channels?.whatsapp.phone
                             ? `+${channels.whatsapp.phone}`
                             : 'Setup in Alerts'}
                         </span>
@@ -333,6 +345,7 @@ export default function PriceAlertModal({
                           <Send className="w-3.5 h-3.5 text-sky-600" />
                           <input
                             type="checkbox"
+                            disabled={!telegramReady}
                             checked={notifyTelegram}
                             onChange={(e) => setNotifyTelegram(e.target.checked)}
                             className="accent-emerald-700 cursor-pointer"
@@ -340,7 +353,7 @@ export default function PriceAlertModal({
                         </div>
                         <span className="font-semibold text-text-primary">Telegram</span>
                         <span className="text-[10px] text-text-secondary truncate">
-                          {channels?.telegram.chatId
+                          {telegramReady && channels?.telegram.chatId
                             ? `Chat ${channels.telegram.chatId}`
                             : 'Setup in Alerts'}
                         </span>
@@ -348,6 +361,11 @@ export default function PriceAlertModal({
                     </div>
                   </div>
 
+                  {(!telegramReady || !emailReady || !whatsappReady) && (
+                    <Link to="/alerts" onClick={handleClose} className="block text-sm font-semibold text-emerald-700 hover:underline">
+                      Manage notification channels
+                    </Link>
+                  )}
                   <button
                     type="submit"
                     disabled={mutation.isPending}

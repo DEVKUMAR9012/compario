@@ -66,7 +66,7 @@ export function NotificationPreview({
                     ? `+${whatsapp.phone}`
                     : 'instant WhatsApp alert'
                   : previewTab === 'telegram'
-                    ? `@${telegram?.botUsername || 'ComparioPriceBot'}`
+                    ? (telegram?.botUsername ? `@${telegram.botUsername}` : 'Telegram bot')
                     : user?.email || 'email notification'}
               </div>
             </div>

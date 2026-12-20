@@ -8,7 +8,8 @@ export function getTelegramBotToken() {
 }
 
 export function getTelegramBotUsername() {
-  return (process.env.TELEGRAM_BOT_USERNAME || 'ComparioPriceBot').trim().replace(/^@/, '');
+  const username = (process.env.TELEGRAM_BOT_USERNAME || '').trim().replace(/^@/, '');
+  return /^[a-z][a-z0-9_]{1,28}bot$/i.test(username) ? username : '';
 }
 
 export function isTelegramConfigured() {
@@ -41,9 +42,9 @@ export async function sendPriceDropTelegram({
   const diffAvg = avgPrice90D > 0 ? Number(avgPrice90D) - Number(currentPrice) : 0;
 
   const lines = [
-    `⚡ *PRICE DROP ALERT!*`,
+    `⚡ PRICE DROP ALERT!`,
     ``,
-    `*${productTitle}* is now *${formatInr(currentPrice)}* on *${store}*`,
+    `${productTitle} is now ${formatInr(currentPrice)} on ${store}`,
     targetPrice > 0
       ? `🎯 Target Price: ${formatInr(targetPrice)}${diffTarget > 0 ? ` (Below target by ${formatInr(diffTarget)})` : ''}`
       : '',
@@ -54,24 +55,22 @@ export async function sendPriceDropTelegram({
   ].filter(Boolean);
 
   if (!token) {
-    console.log(`🤖 [telegram:simulated] -> chat ${cleanChatId}: ${productTitle} (${formatInr(currentPrice)})`);
     return { sent: false, simulated: true, text: lines.join('\n') };
   }
 
   const res = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
+    signal: AbortSignal.timeout(10_000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       chat_id: cleanChatId,
       text: lines.join('\n'),
-      parse_mode: 'Markdown',
       disable_web_page_preview: false,
     }),
   });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Telegram API HTTP ${res.status}: ${errText}`);
+  if (!res.ok || !(await res.json())?.ok) {
+    throw new Error(`Telegram did not accept the alert (HTTP ${res.status}).`);
   }
 
   return { sent: true, simulated: false };

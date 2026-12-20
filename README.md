@@ -94,12 +94,21 @@ Copy the example file and keep real credentials in `server/.env`. Never commit t
 | `RESEND_API_KEY`, `EMAIL_FROM` | Verification email over HTTPS | Set both on Render Free with a verified sender. Signup, OTP login and password resets use this pair when configured. |
 | `EMAIL_SERVICE`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS` | Email delivery | Optional; use provider credentials or an app password. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | Telegram price alerts | Optional; create and configure a Telegram bot. |
+| `PHONE_REVIEWER_ID`, `WHATSAPP_REVIEW_PHONE` | Manual phone verification | Set the account ID and WhatsApp inbox for one trusted reviewer. |
 | `WHATSAPP_CLOUD_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` or Twilio/CallMeBot settings | WhatsApp alerts | Optional; configure one supported provider. |
 | `PRICE_CHECK_INTERVAL_MINUTES` | Background price checks | Defaults to `360` minutes (six hours). |
 | `CRON_SECRET` | External price-check scheduler | Optional; protects `POST /api/cron/price-check` via the `x-cron-secret` header. |
 | `SERPAPI_KEY`, affiliate IDs | Optional search fallback and affiliate links | Only needed if you enable those integrations. |
 
 Check the server health response at `http://localhost:5001/api/health`. It reports API status, database connectivity, uptime, the last price-check time, and whether Serper is configured.
+
+### Signup, phone verification and alerts
+
+1. Configure the Google web client with your frontend origins, including the Vercel origin. For password signup, set up verification email using the HTTPS or SMTP settings above. Account creation requires a valid emailed code or a verified Google identity.
+2. Sign in as the reviewer. Copy **Dashboard → Account ID** into `PHONE_REVIEWER_ID`. Set `WHATSAPP_REVIEW_PHONE` to the receiving WhatsApp number with its country code. The number is visible in the chat link. Use a strong private `JWT_SECRET`. Restart the API after changing backend variables. Use the reviewer ID from the correct database for each environment.
+3. A different signed-in user selects **Dashboard → Request verification → Open WhatsApp** and sends the prepared message from their own number. The reviewer checks the actual sender in WhatsApp contact info, pastes that number and the message into **Dashboard → Review WhatsApp requests**, then approves or rejects. Never approve forwarded messages. Requests expire in 24 hours. Users can cancel a request or remove a verified number. Approval verifies a phone on an existing account and does not enable phone login or automated WhatsApp messages.
+4. For Telegram, create a bot with **@BotFather**, set its token and username on the server, then restart. Each user opens **Alerts**, starts the linked bot, saves their Telegram chat ID and enables Telegram on their price alert. Use **Send Test Notification** to test configured channels. For sleeping hosts, schedule the protected price-check endpoint above.
+5. WhatsApp share buttons open a chat draft. The user chooses the recipient and sends it. Sharing and manual verification need no WhatsApp API keys. Leave automated WhatsApp providers unconfigured for this setup.
 
 ## Useful commands
 

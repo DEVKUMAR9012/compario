@@ -1,3 +1,4 @@
+import PhoneVerification from '../components/PhoneVerification';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,13 +34,13 @@ export default function Dashboard() {
   const [editedTargetPrice, setEditedTargetPrice] = useState('');
 
   const { data: summary, isLoading: summaryLoading } = useQuery({
-    queryKey: ['dashboard'],
+    queryKey: ['dashboard', user?.id],
     queryFn: fetchDashboardSummary,
     enabled: Boolean(user),
   });
 
   const { data: alertChannels } = useQuery({
-    queryKey: ['alert-channels'],
+    queryKey: ['alert-channels', user?.id],
     queryFn: fetchAlertChannels,
     enabled: Boolean(user),
   });
@@ -155,6 +156,8 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {user && <PhoneVerification key={user.id} userId={user.id} />}
 
       {user && summaryLoading ? (
         <div className="flex items-center justify-center py-16 text-text-secondary gap-2">

@@ -34,6 +34,20 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    // The notification destination is editable and is never proof of ownership.
+    verifiedPhone: { type: String, unique: true, sparse: true },
+    phoneVerifiedAt: Date,
+    phoneReview: {
+      type: new mongoose.Schema({
+        phone: String,
+        code: String,
+        reviewerId: String,
+        recipient: String,
+        expiresAt: Date,
+        rejected: Boolean,
+      }, { _id: false }),
+      default: undefined,
+    },
     telegramChatId: {
       type: String,
       trim: true,

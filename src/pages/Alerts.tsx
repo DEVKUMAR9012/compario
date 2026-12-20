@@ -17,7 +17,7 @@ export default function Alerts() {
             Alerts &amp; Notifications
           </h1>
           <p className="text-text-secondary">
-            Get automated price-drop alerts on WhatsApp, Telegram &amp; Email, or share smart deals in one click.
+            Track price drops by Telegram or email, and share deals on WhatsApp.
           </p>
         </div>
         <div className="flex items-center gap-2.5 self-start sm:self-auto">

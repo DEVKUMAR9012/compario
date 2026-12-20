@@ -41,13 +41,13 @@ export function useAlerts() {
   const [copiedDeal, setCopiedDeal] = useState(false);
 
   const { data: alerts = [], isLoading: alertsLoading } = useQuery({
-    queryKey: ['alerts'],
+    queryKey: ['alerts', user?.id],
     queryFn: fetchAlerts,
     enabled: Boolean(user),
   });
 
   const { data: channels } = useQuery({
-    queryKey: ['alert-channels'],
+    queryKey: ['alert-channels', user?.id],
     queryFn: fetchAlertChannels,
     enabled: Boolean(user),
   });
@@ -104,7 +104,7 @@ export function useAlerts() {
         text: res.whatsapp.phone
           ? res.whatsapp.connected
             ? `WhatsApp alerts active for +${res.whatsapp.phone} (${res.whatsapp.provider}).`
-            : `Saved WhatsApp number +${res.whatsapp.phone}. Add your free CallMeBot API key or server WhatsApp Cloud/Twilio token for automatic background delivery.`
+            : `Saved WhatsApp number +${res.whatsapp.phone}. Automatic delivery requires a separate provider.`
           : 'WhatsApp alert number removed.',
       });
     },
@@ -125,8 +125,8 @@ export function useAlerts() {
         type: res.telegram.connected ? 'success' : 'info',
         text: res.telegram.chatId
           ? res.telegram.botConfigured
-            ? `Telegram Chat ID ${res.telegram.chatId} connected to @${res.telegram.botUsername}.`
-            : `Saved Telegram Chat ID ${res.telegram.chatId}. Configure TELEGRAM_BOT_TOKEN in server/.env for automatic bot delivery.`
+            ? `Telegram Chat ID ${res.telegram.chatId} saved. Start the bot before testing alerts.`
+            : `Saved Telegram Chat ID ${res.telegram.chatId}. Bot delivery is currently unavailable.`
           : 'Telegram chat channel disconnected.',
       });
     },
@@ -143,30 +143,32 @@ export function useAlerts() {
     onSuccess: (res) => {
       const parts: string[] = [];
       if (res.email.sent) parts.push(`Email sent to ${channels?.email.address || user?.email}`);
-      else if (res.email.simulated) parts.push('Email logged in server dev console');
+      else parts.push('Email not sent');
 
       if (res.whatsapp?.sent) parts.push(`WhatsApp delivered (${res.whatsapp.provider})`);
-      else if (channels?.whatsapp.phone && res.whatsapp?.simulated) {
-        parts.push('WhatsApp payload prepared');
+      else if (channels?.whatsapp.phone) {
+        parts.push('WhatsApp not sent');
       }
 
       if (res.telegram?.sent) parts.push('Telegram bot message sent');
-      else if (channels?.telegram.chatId && res.telegram?.simulated) {
-        parts.push('Telegram payload prepared');
+      else if (channels?.telegram.chatId) {
+        parts.push('Telegram not sent. Check your chat ID and start the bot');
       }
 
+      const delivered = res.email.sent || res.whatsapp?.sent || res.telegram?.sent;
       if (
+        delivered &&
         typeof window !== 'undefined' &&
         'Notification' in window &&
         Notification.permission === 'granted'
       ) {
         new Notification(`Compario Alert Preview: ${res.productTitle}`, {
-          body: 'Multi-channel alert delivery test succeeded.',
+          body: parts.join(' • '),
         });
       }
 
       setChannelFeedback({
-        type: 'success',
+        type: delivered ? 'success' : 'error',
         text: `Test notification for "${res.productTitle}": ${parts.join(' • ') || 'done'}.`,
         waMeUrl: !res.whatsapp?.sent ? res.whatsapp?.waMeUrl : undefined,
       });
@@ -238,9 +240,9 @@ export function useAlerts() {
 
   const whatsappMessage = previewData
     ? [
-        `🔥 PRICE DROP ALERT!`,
+        `Compario price check`,
         `${previewData.title} is at ${formatInr(previewData.currentPrice)} on ${previewData.store}${
-          avgSavingsAmount > 0 ? ` (Dropped by ${formatInr(avgSavingsAmount)}!)` : '.'
+          avgSavingsAmount > 0 ? ` (${formatInr(avgSavingsAmount)} below the 90-day average)` : '.'
         }`,
         `View live on Compario: ${shareUrl}`,
       ].join('\n')

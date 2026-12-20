@@ -27,6 +27,10 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'User account not found.' });
     }
 
+    res.locals.account = {
+      id: String(user._id || user.id), isVerified: user.isVerified,
+      verifiedPhone: user.verifiedPhone, phoneReview: user.phoneReview,
+    };
     req.user = {
       id: String(user._id || user.id),
       email: user.email,

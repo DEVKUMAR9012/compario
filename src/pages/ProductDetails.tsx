@@ -160,7 +160,7 @@ export default function ProductDetails() {
   });
 
   const { data: alerts = [] } = useQuery({
-    queryKey: ['alerts'],
+    queryKey: ['alerts', user?.id],
     queryFn: fetchAlerts,
     enabled: Boolean(user && product?.id),
   });
