@@ -21,7 +21,8 @@ interface AuthContextType {
   user: AuthUser | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<AuthUser>;
-  register: (name: string, email: string, password: string) => Promise<AuthUser>;
+  requestRegistration: (name: string, email: string) => Promise<void>;
+  register: (name: string, email: string, password: string, otp: string) => Promise<AuthUser>;
   loginWithGoogleToken: (payload: { accessToken?: string; credential?: string }) => Promise<AuthUser>;
   getAuthConfig: () => Promise<AuthConfig>;
   requestPasswordReset: (email: string) => Promise<string>;
@@ -72,8 +73,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return applySession(res.data.user, res.data.token);
   }, [applySession]);
 
-  const register = useCallback(async (name: string, email: string, password: string) => {
-    const res = await API.post('/auth/register', { name, email, password });
+  const requestRegistration = useCallback(async (name: string, email: string) => {
+    const res = await API.post('/auth/register/request', { name, email }, {
+      validateStatus: status => status === 404 || (status >= 200 && status < 300),
+    });
+    if (res.status !== 202 || res.data?.verificationRequired !== true) {
+      throw new Error(import.meta.env.DEV
+        ? 'The signup API needs an update. Restart the backend with npm run server and try again.'
+        : 'The signup service is updating. Please try again shortly.');
+    }
+  }, []);
+
+  const register = useCallback(async (name: string, email: string, password: string, otp: string) => {
+    const res = await API.post('/auth/register/verify', { name, email, password, otp });
     return applySession(res.data.user, res.data.token);
   }, [applySession]);
 
@@ -143,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user,
         loading,
         login,
+        requestRegistration,
         register,
         loginWithGoogleToken,
         getAuthConfig,

@@ -3,15 +3,14 @@ import bcrypt from 'bcryptjs';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
-import { isEmailConfigured, sendOTPEmail } from '../services/mailer.js';
+import { isOtpEmailConfigured, sendOTPEmail } from '../services/mailer.js';
 import {
   createUser,
   deleteOTP,
-  findOTP,
+  claimOTPAttempt,
   findUserByEmail,
   findUserByGoogleId,
   findUserById,
-  incrementOTPAttempts,
   serializeUser,
   updateUser,
   upsertOTP,
@@ -19,7 +18,7 @@ import {
 
 const router = express.Router();
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PASSWORD_LENGTH = 128;
 
@@ -92,33 +91,33 @@ function handleRouteError(res, tag, err, fallbackMessage) {
   return res.status(500).json({ error: fallbackMessage });
 }
 
-async function consumeAndVerifyOTP(email, otp) {
-  const record = await findOTP(email);
-  if (!record) {
-    return { ok: false, status: 400, error: 'OTP expired or not found. Please request a new one.' };
+async function sendCode(email, purpose, name) {
+  if (!isOtpEmailConfigured()) {
+    throw Object.assign(new Error('Email verification is temporarily unavailable. Please try again later.'), { statusCode: 503 });
   }
-
-  if (record.attempts >= 5) {
-    await deleteOTP(email);
-    return { ok: false, status: 429, error: 'Too many failed attempts. Please request a new OTP.' };
+  const otp = generateOTP();
+  const digest = await bcrypt.hash(otp, 10);
+  await upsertOTP(email, { otp: digest, purpose, expiresAt: new Date(Date.now() + 600_000) });
+  try {
+    await sendOTPEmail(email, otp, name, purpose);
+  } catch {
+    await deleteOTP(email, purpose, digest);
+    throw Object.assign(new Error('Could not send the verification email. Please try again later.'), { statusCode: 503 });
   }
+}
 
-  if (new Date(record.expiresAt) < new Date()) {
-    await deleteOTP(email);
-    return { ok: false, status: 400, error: 'OTP has expired. Please request a new one.' };
+async function consumeAndVerifyOTP(email, otp, purpose) {
+  const code = String(otp ?? '').trim();
+  const invalid = { ok: false, status: 400, error: 'Invalid or expired code. Request a new code.' };
+  if (!/^\d{6}$/.test(code)) return { ...invalid, error: 'Enter the 6-digit verification code.' };
+  const record = await claimOTPAttempt(email, purpose);
+  if (!record) return invalid;
+  if (!(await bcrypt.compare(code, record.otp))) {
+    return record.attempts >= 5
+      ? { ok: false, status: 429, error: 'Too many attempts. Request a new code.' }
+      : { ...invalid, error: 'Incorrect code. Please try again.' };
   }
-
-  if (record.otp !== String(otp).trim()) {
-    await incrementOTPAttempts(email);
-    const remaining = Math.max(0, 4 - record.attempts);
-    return {
-      ok: false,
-      status: 400,
-      error: `Incorrect OTP. ${remaining} attempt(s) remaining.`,
-    };
-  }
-
-  await deleteOTP(email);
+  if (!(await deleteOTP(email, purpose, record.otp))) return invalid;
   return { ok: true };
 }
 
@@ -210,12 +209,18 @@ async function verifyGoogleCredentials({ accessToken, credential }) {
 router.get('/config', (_req, res) => {
   return res.json({
     googleClientId: getGoogleClientId(),
-    emailConfigured: isEmailConfigured(),
+    emailConfigured: isOtpEmailConfigured(),
   });
 });
 
 // ─── POST /api/auth/register ─────────────────────────────────────────────────
-router.post('/register', authLimiter, async (req, res) => {
+// Keep /register for existing clients. New clients request a code without
+// exposing credentials to older deployments that created accounts immediately.
+router.post('/register', sendOtpLimiter, (req, res) => register(req, res, 'legacy'));
+router.post('/register/request', sendOtpLimiter, (req, res) => register(req, res, 'request'));
+router.post('/register/verify', verifyOtpLimiter, (req, res) => register(req, res, 'verify'));
+
+async function register(req, res, step) {
   try {
     const email = normalizeEmail(req.body?.email);
     const name = String(req.body?.name || '').trim();
@@ -224,7 +229,7 @@ router.post('/register', authLimiter, async (req, res) => {
     if (!EMAIL_RE.test(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
-    if (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH) {
+    if (step !== 'request' && (password.length < MIN_PASSWORD_LENGTH || password.length > MAX_PASSWORD_LENGTH)) {
       return res.status(400).json({
         error: `Password must be between ${MIN_PASSWORD_LENGTH} and ${MAX_PASSWORD_LENGTH} characters.`,
       });
@@ -233,11 +238,20 @@ router.post('/register', authLimiter, async (req, res) => {
     const existingUser = await findUserByEmail(email, { includePassword: true });
     if (existingUser) {
       return res.status(409).json({
+        code: 'ACCOUNT_EXISTS',
         error: existingUser.passwordHash
           ? 'An account with this email already exists. Please sign in.'
           : 'An account with this email already exists via Google or OTP. Sign in with Google or use Forgot password.',
       });
     }
+
+    if (step !== 'verify') {
+      await sendCode(email, 'signup', name);
+      return res.status(202).json({ success: true, verificationRequired: true, expiresIn: 600 });
+    }
+
+    const check = await consumeAndVerifyOTP(email, req.body.otp, 'signup');
+    if (!check.ok) return res.status(check.status).json({ error: check.error });
 
     const passwordHash = await bcrypt.hash(password, 12);
     const user = await createUser({
@@ -255,7 +269,7 @@ router.post('/register', authLimiter, async (req, res) => {
     }
     return handleRouteError(res, 'register', err, 'Registration failed. Please try again.');
   }
-});
+}
 
 // ─── POST /api/auth/login ────────────────────────────────────────────────────
 router.post('/login', authLimiter, async (req, res) => {
@@ -279,7 +293,7 @@ router.post('/login', authLimiter, async (req, res) => {
     }
 
     const matches = await bcrypt.compare(password, user.passwordHash);
-    if (!matches) {
+    if (!matches || !user.isVerified) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
@@ -333,18 +347,15 @@ router.post('/forgot-password', sendOtpLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
 
-    if (!isEmailConfigured()) {
+    if (!isOtpEmailConfigured()) {
       return res.status(503).json({
-        error: 'Email delivery is not configured yet. Set EMAIL_USER and EMAIL_PASS in server/.env.',
+        error: 'Email verification is temporarily unavailable. Please try again later.',
       });
     }
 
     const user = await findUserByEmail(email);
     if (user) {
-      const otp = generateOTP();
-      const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-      await upsertOTP(email, { otp, expiresAt, attempts: 0 });
-      await sendOTPEmail(email, otp, user.name || '');
+      await sendCode(email, 'reset', user.name || '');
     }
 
     return res.json({
@@ -372,7 +383,7 @@ router.post('/reset-password', authLimiter, async (req, res) => {
       });
     }
 
-    const check = await consumeAndVerifyOTP(email, otp);
+    const check = await consumeAndVerifyOTP(email, otp, 'reset');
     if (!check.ok) {
       return res.status(check.status).json({ error: check.error });
     }
@@ -404,18 +415,14 @@ router.post('/send-otp', sendOtpLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Valid email is required.' });
     }
 
-    if (!isEmailConfigured()) {
+    if (!isOtpEmailConfigured()) {
       return res.status(503).json({
-        error: 'Email delivery is not configured yet. Set EMAIL_USER and EMAIL_PASS in server/.env.',
+        error: 'Email verification is temporarily unavailable. Please try again later.',
       });
     }
 
-    const otp = generateOTP();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await upsertOTP(email, { otp, expiresAt, attempts: 0 });
     const existingUser = await findUserByEmail(email);
-    await sendOTPEmail(email, otp, name || existingUser?.name || '');
+    await sendCode(email, 'login', name || existingUser?.name || '');
 
     return res.json({
       success: true,
@@ -438,7 +445,7 @@ router.post('/verify-otp', verifyOtpLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Email and OTP are required.' });
     }
 
-    const check = await consumeAndVerifyOTP(email, otp);
+    const check = await consumeAndVerifyOTP(email, otp, 'login');
     if (!check.ok) {
       return res.status(check.status).json({ error: check.error });
     }

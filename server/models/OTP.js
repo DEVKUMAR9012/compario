@@ -8,6 +8,11 @@ const otpSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
     },
+    purpose: {
+      type: String,
+      enum: ['signup', 'login', 'reset'],
+      required: true,
+    },
     otp: {
       type: String,
       required: true,
@@ -25,5 +30,11 @@ const otpSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Legacy codes without a purpose will expire via the existing TTL index.
+otpSchema.index({ email: 1, purpose: 1 }, {
+  unique: true,
+  partialFilterExpression: { purpose: { $exists: true } },
+});
 
 export const OTP = mongoose.model('OTP', otpSchema);

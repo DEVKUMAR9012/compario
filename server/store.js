@@ -186,12 +186,12 @@ export async function updateUser(id, updates) {
   });
 }
 
-export async function upsertOTP(email, { otp, expiresAt, attempts = 0 }) {
+export async function upsertOTP(email, { otp, expiresAt, attempts = 0, purpose = 'login' }) {
   const normalized = normalizeEmail(email);
 
   if (assertStoreAvailable() === 'mongo') {
     return OTP.findOneAndUpdate(
-      { email: normalized },
+      { email: normalized, purpose },
       { otp, expiresAt, attempts },
       { upsert: true, returnDocument: 'after' }
     ).lean();
@@ -200,53 +200,50 @@ export async function upsertOTP(email, { otp, expiresAt, attempts = 0 }) {
   return withLocalStoreLock((data) => {
     const record = {
       email: normalized,
+      purpose,
       otp,
       expiresAt: expiresAt instanceof Date ? expiresAt.toISOString() : expiresAt,
       attempts,
     };
-    const idx = data.otps.findIndex((o) => o.email === normalized);
+    const idx = data.otps.findIndex((o) => o.email === normalized && o.purpose === purpose);
     if (idx >= 0) data.otps[idx] = record;
     else data.otps.push(record);
     return record;
   });
 }
 
-export async function findOTP(email) {
+// Reserve an attempt before comparing so concurrent requests share the same limit.
+export async function claimOTPAttempt(email, purpose) {
   const normalized = normalizeEmail(email);
-  if (!normalized) return null;
-
+  const now = new Date();
   if (assertStoreAvailable() === 'mongo') {
-    return OTP.findOne({ email: normalized }).lean();
+    return OTP.findOneAndUpdate(
+      { email: normalized, purpose, expiresAt: { $gt: now }, attempts: { $lt: 5 } },
+      { $inc: { attempts: 1 } },
+      { returnDocument: 'after' }
+    ).lean();
   }
-
-  const data = await readLocalStore();
-  return data.otps.find((o) => o.email === normalized) || null;
-}
-
-export async function incrementOTPAttempts(email) {
-  const normalized = normalizeEmail(email);
-
-  if (assertStoreAvailable() === 'mongo') {
-    return OTP.findOneAndUpdate({ email: normalized }, { $inc: { attempts: 1 } }, { returnDocument: 'after' }).lean();
-  }
-
-  return withLocalStoreLock((data) => {
-    const record = data.otps.find((o) => o.email === normalized);
-    if (!record) return null;
+  return withLocalStoreLock(data => {
+    const record = data.otps.find(o => o.email === normalized && o.purpose === purpose);
+    if (!record || record.attempts >= 5 || !(new Date(record.expiresAt) > now)) return null;
     record.attempts += 1;
     return record;
   });
 }
 
-export async function deleteOTP(email) {
+// Match the exact digest so a stale verification cannot consume a replacement code.
+export async function deleteOTP(email, purpose, digest) {
   const normalized = normalizeEmail(email);
-
   if (assertStoreAvailable() === 'mongo') {
-    await OTP.deleteOne({ email: normalized });
-    return;
+    const result = await OTP.deleteOne({ email: normalized, purpose, otp: digest });
+    return result.deletedCount === 1;
   }
-
-  await withLocalStoreLock((data) => {
-    data.otps = data.otps.filter((o) => o.email !== normalized);
+  return withLocalStoreLock(data => {
+    const index = data.otps.findIndex(o =>
+      o.email === normalized && o.purpose === purpose && o.otp === digest
+    );
+    if (index === -1) return false;
+    data.otps.splice(index, 1);
+    return true;
   });
 }

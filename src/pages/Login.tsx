@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useReducedMotion, useMotionValue, useSpring, useTransform, motion } from 'framer-motion';
+import { extractApiError } from '../lib/api';
 import { getAuthErrorMessage } from '../lib/authError';
 import { requestGoogleAccessToken } from '../lib/googleAuth';
 import { BODY, PANEL_BG, PANEL_T, DISPLAY } from './login/loginTheme';
@@ -17,7 +18,7 @@ type Focus = 'none' | 'email' | 'password';
 
 type Phase = 'idle' | 'loading';
 
-type Mode = 'signin' | 'signup' | 'forgot';
+type Mode = 'signin' | 'signup' | 'verify' | 'forgot';
 
 type ForgotStep = 'request' | 'reset';
 
@@ -40,6 +41,7 @@ export default function Login() {
     user,
     loading: authLoading,
     login,
+    requestRegistration,
     register,
     loginWithGoogleToken,
     getAuthConfig,
@@ -64,8 +66,19 @@ export default function Login() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
+  const [accountExists, setAccountExists] = useState(false);
+  const [sendingCode, setSendingCode] = useState(false);
+  const [resendIn, setResendIn] = useState(0);
+  const verifyingSignup = mode === 'verify';
+
+  useEffect(() => {
+    if (!verifyingSignup || resendIn <= 0) return;
+    const id = window.setTimeout(() => setResendIn(seconds => seconds - 1), 1000);
+    return () => window.clearTimeout(id);
+  }, [verifyingSignup, resendIn]);
+
   const loading = phase === 'loading';
-  const busy = loading || googleLoading;
+  const busy = loading || googleLoading || sendingCode;
   // "Charged" = password field active, or both fields filled → green burst
   const charged = !loading && (focus === 'password' || (email.length > 0 && password.length > 0));
   const compress = charged ? 0.86 : focus === 'email' ? 0.94 : 1;
@@ -108,13 +121,39 @@ export default function Login() {
   };
 
   const switchMode = (nextMode: Mode) => {
+    if (busy) return;
     setMode(nextMode);
+    setAccountExists(false);
+    setShowPw(false);
+    setResendIn(0);
     setForgotStep('request');
     setError('');
     setNotice('');
     setPassword('');
     setOtp('');
     setFocus('none');
+  };
+
+  const sendSignupCode = async () => {
+    if (busy || resendIn > 0) return;
+    setSendingCode(true);
+    setAccountExists(false);
+    setError('');
+    setNotice('');
+    try {
+      await requestRegistration(name.trim(), email.trim());
+      if (verifyingSignup) setNotice('A new code was sent. Use the latest email.');
+      setMode('verify');
+      setShowPw(false);
+      setOtp('');
+      setResendIn(30);
+    } catch (err) {
+      const failure = extractApiError(err, 'Could not send a verification code.');
+      setAccountExists(failure.code === 'ACCOUNT_EXISTS');
+      setError(failure.message);
+    } finally {
+      setSendingCode(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -167,8 +206,16 @@ export default function Login() {
       return;
     }
 
-    if (mode === 'signup' && password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (mode === 'signup') {
+      if (password.length < 6 || password.length > 128) {
+        setError('Password must be between 6 and 128 characters.');
+        return;
+      }
+      await sendSignupCode();
+      return;
+    }
+    if (verifyingSignup && otp.length !== 6) {
+      setError('Enter the 6-digit verification code.');
       return;
     }
 
@@ -177,15 +224,15 @@ export default function Login() {
     setFocus('none');
 
     try {
-      if (mode === 'signup') {
-        await register(name.trim(), cleanEmail, password);
+      if (verifyingSignup) {
+        await register(name.trim(), cleanEmail, password, otp);
       } else {
         await login(cleanEmail, password);
       }
       finishAndNavigate(startedAt);
     } catch (err) {
       setPhase('idle');
-      setError(getAuthErrorMessage(err, mode === 'signup' ? 'Sign up failed.' : 'Invalid email or password.'));
+      setError(getAuthErrorMessage(err, verifyingSignup ? 'Verification failed.' : 'Invalid email or password.'));
     }
   };
 
@@ -265,11 +312,18 @@ export default function Login() {
             <h1 className="font-normal">
               {mode === 'signin' && 'Welcome back.'}
               {mode === 'signup' && 'Create your account.'}
+              {verifyingSignup && 'Verify your email'}
               {mode === 'forgot' && (forgotStep === 'request' ? 'Reset your password.' : 'Verify & update.')}
             </h1>
             <p className="text-slate-600">
               {mode === 'signin' && 'Your smarter shopping decisions start here.'}
-              {mode === 'signup' && 'Search live retailer listings and track the products you care about.'}
+              {mode === 'signup' && 'We’ll send a code to verify your email.'}
+              {verifyingSignup && (
+                <span className="mt-3 block break-words text-base leading-relaxed">
+                  Enter the 6-digit code sent to <strong className="text-slate-900">{email.trim()}</strong>.
+                  It expires in 10 minutes.
+                </span>
+              )}
               {mode === 'forgot' && (forgotStep === 'request'
                 ? 'We will email you a 6-digit verification code.'
                 : `Enter the code sent to ${email}.`)}
@@ -279,6 +333,12 @@ export default function Login() {
           {error && (
             <div role="alert" className="mb-5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] leading-snug text-red-700">
               {error}
+              {accountExists && (
+                <button type="button" onClick={() => switchMode('forgot')}
+                  className="mt-2 block font-semibold underline underline-offset-2">
+                  Verify email and reset password
+                </button>
+              )}
             </div>
           )}
           {notice && (
@@ -287,7 +347,8 @@ export default function Login() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-[22px]" noValidate={false}>
+          <form onSubmit={handleSubmit}>
+            <fieldset disabled={busy} className="min-w-0 space-y-[22px]">
             {mode === 'signup' && (
               <Field
                 id="name" label="Full name" type="text" autoComplete="name"
@@ -297,22 +358,22 @@ export default function Login() {
               />
             )}
 
-            <Field
+            {!verifyingSignup && <Field
               id="email" label="Email address" type="email" autoComplete="email"
-              value={email} onChange={(v) => { setEmail(v); setError(''); }}
+              value={email} onChange={(v) => { setEmail(v); setError(''); setAccountExists(false); }}
               onFocus={() => setFocus('email')} onBlur={() => setFocus('none')}
-            />
+            />}
 
-            {mode === 'forgot' && forgotStep === 'reset' && (
+            {(verifyingSignup || (mode === 'forgot' && forgotStep === 'reset')) && (
               <Field
                 id="otp" label="6-digit code" type="text" autoComplete="one-time-code"
-                inputMode="numeric" maxLength={6} placeholder="123456"
-                value={otp} onChange={(v) => setOtp(v.replace(/\D/g, '').slice(0, 6))}
+                inputMode="numeric" maxLength={6} placeholder="Enter code"
+                value={otp} onChange={(v) => { setOtp(v.replace(/\D/g, '').slice(0, 6)); setError(''); }}
                 onFocus={() => setFocus('email')} onBlur={() => setFocus('none')}
               />
             )}
 
-            {(mode !== 'forgot' || forgotStep === 'reset') && (
+            {!verifyingSignup && (mode !== 'forgot' || forgotStep === 'reset') && (
               <div>
                 <Field
                   id="password"
@@ -362,8 +423,12 @@ export default function Login() {
               >
                 {loading ? (
                   <><Loader2 size={16} className="animate-spin" /> Verifying…</>
+                ) : sendingCode ? (
+                  <><Loader2 size={16} className="animate-spin" /> Sending code…</>
+                ) : verifyingSignup ? (
+                  'Verify & create account'
                 ) : mode === 'signup' ? (
-                  'Create account'
+                  'Send verification code'
                 ) : mode === 'forgot' ? (
                   forgotStep === 'request'
                     ? (googleLoading ? <><Loader2 size={16} className="animate-spin" /> Sending…</> : 'Send reset code')
@@ -373,7 +438,17 @@ export default function Login() {
                 )}
               </motion.button>
 
-              {mode !== 'forgot' && (
+              {verifyingSignup && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-sm font-medium">
+                  <button type="button" className="py-2 text-slate-600 hover:underline"
+                    onClick={() => switchMode('signup')}>Edit email</button>
+                  <button type="button" disabled={resendIn > 0} onClick={sendSignupCode}
+                    className="py-2 text-emerald-700 hover:underline disabled:text-slate-500 disabled:no-underline">
+                    {resendIn > 0 ? `Resend in ${resendIn}s` : 'Resend code'}
+                  </button>
+                </div>
+              )}
+              {!verifyingSignup && mode !== 'forgot' && (
                 <motion.button
                   type="button"
                   disabled={busy}
@@ -390,6 +465,7 @@ export default function Login() {
                 </motion.button>
               )}
             </div>
+            </fieldset>
           </form>
 
           <p className="mt-6 text-center text-[12.5px] text-slate-500">
@@ -405,7 +481,7 @@ export default function Login() {
                 </button>
               </>
             )}
-            {mode === 'signup' && (
+            {(mode === 'signup' || verifyingSignup) && (
               <>
                 Already have an account?{' '}
                 <button

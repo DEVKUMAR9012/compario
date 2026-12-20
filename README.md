@@ -91,6 +91,7 @@ Copy the example file and keep real credentials in `server/.env`. Never commit t
 | `PORT` | API server | Defaults to `5001`. |
 | `CLIENT_URL` | API CORS allowlist | Defaults to `http://localhost:5173`. |
 | `GOOGLE_CLIENT_ID` | Google sign-in | Optional; configure an OAuth web client. |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Verification email over HTTPS | Set both on Render Free with a verified sender. Signup, OTP login and password resets use this pair when configured. |
 | `EMAIL_SERVICE`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS` | Email delivery | Optional; use provider credentials or an app password. |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` | Telegram price alerts | Optional; create and configure a Telegram bot. |
 | `WHATSAPP_CLOUD_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` or Twilio/CallMeBot settings | WhatsApp alerts | Optional; configure one supported provider. |

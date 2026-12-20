@@ -6,6 +6,16 @@ export function isEmailConfigured() {
   return Boolean(user && pass && !user.startsWith('your_') && !pass.startsWith('your_'));
 }
 
+function isResendConfigured() {
+  return [process.env.RESEND_API_KEY, process.env.EMAIL_FROM].every(value =>
+    Boolean(value?.trim() && !value.trim().startsWith('your_'))
+  );
+}
+
+export function isOtpEmailConfigured() {
+  return isResendConfigured() || isEmailConfigured();
+}
+
 // Create reusable transporter
 const createTransporter = () => {
   const port = parseInt(process.env.EMAIL_PORT || '587', 10);
@@ -27,13 +37,15 @@ const createTransporter = () => {
  * @param {string} otp - 6-digit OTP code
  * @param {string} name - Optional user name
  */
-export async function sendOTPEmail(email, otp, name = '') {
-  const transporter = createTransporter();
+export async function sendOTPEmail(email, otp, name = '', purpose = 'login') {
+  const action = purpose === 'signup' ? 'create your Compario account'
+    : purpose === 'reset' ? 'reset your Compario password' : 'sign in to Compario';
 
   const mailOptions = {
     from: `"Compario" <${process.env.EMAIL_USER}>`,
     to: email,
-    subject: '🔐 Your Compario Login OTP',
+    subject: purpose === 'signup' ? 'Verify your email for Compario' : 'Your Compario verification code',
+    text: `Use ${otp} to ${action}. This code expires in 10 minutes. Do not share it.`,
     html: `
 <!DOCTYPE html>
 <html>
@@ -48,7 +60,7 @@ export async function sendOTPEmail(email, otp, name = '') {
         <table width="520" cellpadding="0" cellspacing="0" style="background:#1a1d2e;border-radius:16px;overflow:hidden;border:1px solid #2a2d3e;">
           <!-- Header -->
           <tr>
-            <td style="background:linear-gradient(135deg,#6c63ff,#4f46e5);padding:32px 40px;text-align:center;">
+            <td style="background:linear-gradient(135deg,#059669,#10b981);padding:32px 40px;text-align:center;">
               <div style="display:inline-flex;align-items:center;gap:10px;">
                 <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M7 16V4m0 0L3 8m4-4 4 4"/>
@@ -63,20 +75,20 @@ export async function sendOTPEmail(email, otp, name = '') {
           <tr>
             <td style="padding:40px;">
               <h2 style="color:#f1f5f9;margin:0 0 8px;font-size:22px;font-weight:600;">
-                ${name ? `Hi ${name}! 👋` : 'Verify your email 👋'}
+                ${name ? `Hi ${escapeHtml(name)}! 👋` : 'Verify your email 👋'}
               </h2>
               <p style="color:#94a3b8;margin:0 0 32px;font-size:15px;line-height:1.6;">
-                Use the OTP below to log in to your Compario account. This code expires in <strong style="color:#f1f5f9;">10 minutes</strong>.
+                Use the code below to ${action}. This code expires in <strong style="color:#f1f5f9;">10 minutes</strong>.
               </p>
 
               <!-- OTP Box -->
-              <div style="background:#0f1117;border:2px solid #6c63ff;border-radius:12px;padding:28px;text-align:center;margin-bottom:32px;">
+              <div style="background:#0f1117;border:2px solid #059669;border-radius:12px;padding:28px;text-align:center;margin-bottom:32px;">
                 <p style="color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:2px;margin:0 0 12px;">Your One-Time Password</p>
-                <div style="letter-spacing:16px;font-size:40px;font-weight:700;color:#6c63ff;font-family:'Courier New',monospace;">${otp}</div>
+                <div style="letter-spacing:16px;font-size:40px;font-weight:700;color:#059669;font-family:'Courier New',monospace;">${otp}</div>
               </div>
 
               <p style="color:#64748b;font-size:13px;line-height:1.6;margin:0;">
-                🔒 This OTP was requested for <strong style="color:#94a3b8;">${email}</strong>. If you didn't request this, you can safely ignore this email.
+                🔒 This OTP was requested for <strong style="color:#94a3b8;">${escapeHtml(email)}</strong>. If you didn't request this, you can safely ignore this email.
               </p>
             </td>
           </tr>
@@ -95,8 +107,21 @@ export async function sendOTPEmail(email, otp, name = '') {
     `,
   };
 
-  await transporter.sendMail(mailOptions);
-  console.log(`✉️  OTP email sent to ${email}`);
+  // Free hosts can block SMTP ports. Keep the HTTPS option scoped to auth email.
+  if (isResendConfigured()) {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ ...mailOptions, from: process.env.EMAIL_FROM.trim() }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok || !(await response.json()).id) throw new Error('Verification email rejected');
+    return;
+  }
+  await createTransporter().sendMail(mailOptions);
 }
 
 function escapeHtml(text) {
