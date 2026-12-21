@@ -56,7 +56,10 @@
         cart.push({ name, price, qty });
       }
     }
-    return { name: text(restaurant?.name), menu, cart, total: offerPrice(order) };
+    const location = resolve(restaurant?.address);
+    const area = typeof location === 'string' ? location :
+      [text(location?.streetAddress), text(location?.addressLocality)].filter(Boolean).join(', ');
+    return { name: text(restaurant?.name), area, menu, cart, total: offerPrice(order) };
   }
 
   function extractRestaurantName() {
@@ -107,7 +110,9 @@
       const price = rupees(field(el, ['[itemprop="price"]', '[data-testid="unit-price"]', '[data-testid="price"]', '[data-price]']) || match?.[2]);
       const qty = Number(field(el, ['[data-testid="quantity"]', '[itemprop="orderQuantity"]']) || 1);
       if (!price || price > 50000 || !Number.isSafeInteger(qty) || qty < 1) continue;
-      items.set(name.toLowerCase() + ':' + price, { name, qty, price });
+      const key = name.toLowerCase() + ':' + price;
+      const previous = items.get(key);
+      items.set(key, { name, qty: qty + (previous?.qty || 0), price });
     }
     return Array.from(items.values());
   }
@@ -153,7 +158,7 @@
       couponDiscount,
       bankDiscount: 0,
       finalTotal: finalTotal || 0,
-      pageUrl: window.location.href,
+      outletArea: schema.area || field(document, ['[data-testid="restaurant-area"]', '[data-cy="restaurant-locality"]']),
       hasUsefulData,
     };
   }
@@ -306,11 +311,15 @@
     findBtn.addEventListener('click', () => {
       const name = cartPayload?.restaurantName || extractRestaurantName();
       if (!name) return;
+      const signature = lastCapture;
+      const schema = readFoodSchema();
+      const area = schema.name === name ? schema.area : '';
       findBtn.textContent = 'Searching...';
       ext?.runtime?.sendMessage(
-        { type: 'LOOKUP_FOOD_PLATFORMS', payload: { restaurant: name } },
+        { type: 'LOOKUP_FOOD_PLATFORMS', payload: { restaurant: name, area } },
         (res) => {
           findBtn.textContent = 'Find on Swiggy/Zomato/Magicpin';
+          if (signature !== lastCapture) return;
           if (res?.ok) {
             lastPlatformsData = res.data;
             renderFoodUi(cartPayload, storedState);
@@ -422,6 +431,7 @@
 
     const signature = JSON.stringify(payload);
     if (signature === lastCapture) return;
+    lastPlatformsData = null;
     lastCapture = signature;
     if (payload.hasUsefulData) {
       ext?.runtime?.sendMessage({ type: 'SAVE_FOOD_CART', cart: payload }, (res) => {
@@ -439,10 +449,18 @@
     }
   }
 
+  ext?.storage?.onChanged?.addListener((changes, area) => {
+    if (area === 'local' && changes.compario_food_carts) {
+      const current = extractLiveCartAndMenu();
+      ext.runtime.sendMessage({ type: 'GET_FOOD_CARTS' }, res => {
+        if (res?.ok) renderFoodUi(current, res);
+      });
+    }
+  });
   setTimeout(refreshFromDom, 1200);
   const observer = new MutationObserver(() => {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(refreshFromDom, 1400);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, { childList: true, characterData: true, subtree: true });
 })();

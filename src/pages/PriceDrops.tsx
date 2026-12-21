@@ -17,7 +17,7 @@ export default function PriceDrops() {
   const drops = dedupeTrackedPriceDrops(liveDrops, 40);
 
   const { data: wishlist = [] } = useQuery({
-    queryKey: ['wishlist'],
+    queryKey: ['wishlist', user?.id],
     queryFn: fetchWishlist,
     enabled: Boolean(user),
   });

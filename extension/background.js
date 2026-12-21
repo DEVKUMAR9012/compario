@@ -64,7 +64,7 @@ function compareCartsLocally(carts = []) {
         Number(c.gstAmount || 0);
       const off = Number(c.couponDiscount || 0) + Number(c.bankDiscount || 0);
       const computed = Math.max(0, Math.round(sub + fees - off));
-      const finalTotal = Number(c.finalTotal) > 0 ? Math.round(Number(c.finalTotal)) : computed;
+      const finalTotal = Number(c.finalTotal) > 0 ? Number(c.finalTotal) : computed;
       return {
         ...c,
         items,
@@ -81,7 +81,7 @@ function compareCartsLocally(carts = []) {
   const sorted = [...valid].sort((a, b) => a.finalTotal - b.finalTotal);
   const cheapest = sorted[0];
   const mostExpensive = sorted[sorted.length - 1];
-  const savings = Math.max(0, Math.round(mostExpensive.finalTotal - cheapest.finalTotal));
+  const savings = Math.max(0, Math.round((mostExpensive.finalTotal - cheapest.finalTotal) * 100) / 100);
   const savingsPercent = mostExpensive.finalTotal > 0 ? Math.round((savings / mostExpensive.finalTotal) * 100) : 0;
 
   const dishMatches = [];
@@ -193,6 +193,14 @@ async function handleLookupFoodPlatforms(payload) {
   }
 }
 
+// Serialise storage updates from simultaneous checkout tabs.
+let cartWrites = Promise.resolve();
+function writeCart(action) {
+  const pending = cartWrites.then(action);
+  cartWrites = pending.catch(() => {});
+  return pending;
+}
+
 async function getSavedFoodCarts() {
   const stored = await ext.storage.local.get([CARTS_STORAGE_KEY]);
   const carts = Array.isArray(stored[CARTS_STORAGE_KEY]) ? stored[CARTS_STORAGE_KEY] : [];
@@ -217,27 +225,7 @@ async function handleSaveFoodCart(cart) {
     },
   ];
   await ext.storage.local.set({ [CARTS_STORAGE_KEY]: next });
-  const { apiBase, webBase } = await getConfig();
-
-  let comparison = compareCartsLocally(next);
-  try {
-    const remote = await fetchJsonWithTimeout(
-      `${apiBase}/food/compare-carts`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ carts: next }),
-      },
-      10000
-    );
-    if (remote && Array.isArray(remote.carts)) {
-      comparison = remote;
-    }
-  } catch {
-    // Local comparison fallback already computed cleanly
-  }
-
-  return { ok: true, carts: next, comparison: guardCartComparison(next, comparison), webBase };
+  return getSavedFoodCarts();
 }
 
 ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -262,7 +250,7 @@ ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
       case 'SAVE_FOOD_CART': {
-        sendResponse(await handleSaveFoodCart(message.cart || {}));
+        sendResponse(await writeCart(() => handleSaveFoodCart(message.cart || {})));
         break;
       }
       case 'GET_FOOD_CARTS': {
@@ -270,7 +258,7 @@ ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         break;
       }
       case 'CLEAR_FOOD_CARTS': {
-        await ext.storage.local.set({ [CARTS_STORAGE_KEY]: [] });
+        await writeCart(() => ext.storage.local.set({ [CARTS_STORAGE_KEY]: [] }));
         sendResponse({ ok: true, carts: [], comparison: compareCartsLocally([]) });
         break;
       }

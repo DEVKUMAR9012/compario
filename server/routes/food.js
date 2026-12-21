@@ -62,13 +62,14 @@ export function createFoodRouter({
       const restaurant = String(req.query.restaurant || '').trim();
       const area = String(req.query.area || '').trim();
       const dish = String(req.query.dish || '').trim();
+      const address = String(req.query.address || '').trim();
       const website = String(req.query.website || '').trim();
 
       if (!restaurant) {
         return res.status(400).json({ error: 'restaurant query parameter is required.' });
       }
 
-      const data = await findPlatforms({ restaurant, area, dish, website });
+      const data = await findPlatforms({ restaurant, area, address, dish, website });
       return res.json(data);
     } catch (err) {
       const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;

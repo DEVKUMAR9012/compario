@@ -1,5 +1,6 @@
+import { searchLocality } from './outletMatch.js';
 import axios from 'axios';
-import { haversineKm, reverseGeocodeCoords } from './geocoder.js';
+import { coordinates, haversineKm, reverseGeocodeCoords } from './geocoder.js';
 import { normalizeFoodPlatformUrl, normalizeSpace, buildFoodPlatformSearchUrls } from './foodParsers.js';
 import { isSerperConfigured } from '../crossStoreMatcher.js';
 import { getCached, placesCache, setCached } from './foodCache.js';
@@ -13,44 +14,63 @@ async function fetchSerperPlaces(q, ll, { axiosImpl = axios, timeoutMs = 10000 }
       'Content-Type': 'application/json',
     },
     timeout: timeoutMs,
+    family: 4,
   });
-  return Array.isArray(response?.data?.places) ? response.data.places : [];
+  const data = response.data || {};
+  const center = String(data.ll || '').match(/^@?(-?[\d.]+),\s*(-?[\d.]+)(?:,|$)/);
+  return {
+    places: Array.isArray(data.places) ? data.places : [],
+    center: center ? coordinates(center[1], center[2]) : null,
+  };
+}
+
+function venuePhoto(place) {
+  for (const value of [place.thumbnailUrl, place.imageUrl, place.photoUrl, place.thumbnail]) {
+    if (typeof value !== 'string' || !URL.canParse(value)) continue;
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) continue;
+    if (/(^|\.)(googleusercontent\.com|ggpht\.com|gstatic\.com|zmtcdn\.com|swiggy\.com|magicpin\.in)$/i.test(url.hostname)) {
+      return url.href;
+    }
+  }
+  return null;
 }
 
 function mapSerperPlace(
   p,
   idx,
-  { hasCoords, latNum, lngNum, areaForUrls, cleanQuery, fallbackKind = 'Restaurant' }
+  { origin, areaForUrls, fallbackKind = 'Restaurant' }
 ) {
-  const distKm =
-    hasCoords && p.latitude !== undefined && p.longitude !== undefined
-      ? haversineKm(latNum, lngNum, p.latitude, p.longitude)
-      : null;
+  const point = coordinates(p.latitude, p.longitude);
+  const distKm = origin && point ? haversineKm(origin.lat, origin.lng, point.lat, point.lng) : null;
+  const rating = Number.parseFloat(String(p.rating));
+  const reviews = Number(String(p.ratingCount ?? '').replaceAll(',', ''));
   const safeWebsite = normalizeFoodPlatformUrl(p.website || '');
   const name = normalizeSpace(p.title);
-  const category = normalizeSpace(p.category || (fallbackKind === 'Hotel' ? 'Hotel' : 'Restaurant'));
+  const category = normalizeSpace(p.category || p.type || (fallbackKind === 'Hotel' ? 'Hotel' : 'Restaurant'));
   const venueKind = /\b(hotels?|resort|inn|suites|palace|lodge|lodging|hostel|motel)\b/i.test(
-    `${category} ${name}`
+    category
   )
     ? 'Hotel'
     : fallbackKind === 'Hotel' && !/\b(restaurant|cafe|bakery|bistro|bar|dhaba|kitchen)\b/i.test(category)
       ? 'Hotel'
       : 'Restaurant';
   return {
-    id: String(p.cid || `place-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
+    id: String(p.cid || p.placeId || `place-${idx}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`),
     name,
     address: normalizeSpace(p.address),
     category,
     venueKind,
-    rating: typeof p.rating === 'number' ? p.rating : Number(p.rating) || null,
-    ratingCount: typeof p.ratingCount === 'number' ? p.ratingCount : Number(p.ratingCount) || null,
+    photoUrl: venuePhoto(p),
+    rating: rating > 0 && rating <= 5 ? rating : null,
+    ratingCount: Number.isSafeInteger(reviews) && reviews > 0 ? reviews : null,
     priceLevel: normalizeSpace(p.priceLevel || ''),
-    latitude: Number.isFinite(Number(p.latitude)) ? Number(p.latitude) : null,
-    longitude: Number.isFinite(Number(p.longitude)) ? Number(p.longitude) : null,
+    latitude: point?.lat ?? null,
+    longitude: point?.lng ?? null,
     distanceKm: distKm,
     website: safeWebsite,
     cid: p.cid ? String(p.cid) : '',
-    platformSearchUrls: buildFoodPlatformSearchUrls(name, areaForUrls, cleanQuery),
+    platformSearchUrls: buildFoodPlatformSearchUrls(name, searchLocality(p.address, areaForUrls)),
   };
 }
 
@@ -69,15 +89,13 @@ export async function searchNearbyRestaurants(
   const cleanQuery = normalizeSpace(query);
   const cleanVenueType =
     venueType === 'hotels' || venueType === 'restaurants' ? venueType : 'all';
-  const hasCoords =
-    lat !== null &&
-    lng !== null &&
-    lat !== '' &&
-    lng !== '' &&
-    Number.isFinite(Number(lat)) &&
-    Number.isFinite(Number(lng));
-  const latNum = hasCoords ? Number(lat) : null;
-  const lngNum = hasCoords ? Number(lng) : null;
+  const gps = coordinates(lat, lng);
+  if (!gps && (lat != null || lng != null)) {
+    throw Object.assign(new Error('Provide valid latitude and longitude.'), { statusCode: 400 });
+  }
+  const hasCoords = Boolean(gps);
+  const latNum = gps?.lat;
+  const lngNum = gps?.lng;
 
   let resolvedArea = cleanArea;
   if (
@@ -114,84 +132,42 @@ export async function searchNearbyRestaurants(
   const secondaryQuery = shouldDualFetchAll ? normalizeSpace(`${hotelTerm} ${locationSuffix}`) : '';
   const searchQuery = secondaryQuery ? `${primaryQuery} + ${secondaryQuery}` : primaryQuery;
 
+  const maxItems = Math.max(1, Math.min(25, Number(limit) || 18));
   const cacheKey = `${searchQuery.toLowerCase()}::${cleanVenueType}::${ll}`;
   const cached = getCached(placesCache, cacheKey);
   if (cached) {
-    return { ...cached, cached: true };
+    return { ...cached, restaurants: cached.restaurants.slice(0, maxItems), cached: true };
   }
 
-  const maxItems = Math.max(1, Math.min(25, Number(limit) || 18));
-  const areaForUrls = resolvedArea || cleanArea;
-  let restaurants = [];
-
-  if (shouldDualFetchAll) {
-    const [restRes, hotelRes] = await Promise.allSettled([
-      fetchSerperPlaces(primaryQuery, ll, { axiosImpl, timeoutMs }),
-      fetchSerperPlaces(secondaryQuery, ll, { axiosImpl, timeoutMs }),
-    ]);
-
-    if (restRes.status === 'rejected' && hotelRes.status === 'rejected') {
-      throw restRes.reason;
-    }
-
-    const restMapped = (restRes.status === 'fulfilled' ? restRes.value : [])
-      .map((p, idx) =>
-        mapSerperPlace(p, idx, {
-          hasCoords,
-          latNum,
-          lngNum,
-          areaForUrls,
-          cleanQuery,
-          fallbackKind: 'Restaurant',
-        })
-      )
-      .filter((r) => Boolean(r.name));
-
-    const hotelMapped = (hotelRes.status === 'fulfilled' ? hotelRes.value : [])
-      .map((p, idx) =>
-        mapSerperPlace(p, idx + 100, {
-          hasCoords,
-          latNum,
-          lngNum,
-          areaForUrls,
-          cleanQuery,
-          fallbackKind: 'Hotel',
-        })
-      )
-      .filter((r) => Boolean(r.name));
-
-    const seen = new Set();
-    const maxLen = Math.max(restMapped.length, hotelMapped.length);
-    for (let i = 0; i < maxLen && restaurants.length < maxItems; i++) {
-      for (const candidate of [restMapped[i], hotelMapped[i]]) {
-        if (!candidate || restaurants.length >= maxItems) continue;
-        const dedupeKey = candidate.cid ? `cid:${candidate.cid}` : `name:${candidate.name.toLowerCase()}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        restaurants.push(candidate);
-      }
-    }
-  } else {
-    const rawPlaces = await fetchSerperPlaces(primaryQuery, ll, { axiosImpl, timeoutMs });
-    const seen = new Set();
-    for (let idx = 0; idx < rawPlaces.length && restaurants.length < maxItems; idx++) {
-      const mapped = mapSerperPlace(rawPlaces[idx], idx, {
-        hasCoords,
-        latNum,
-        lngNum,
-        areaForUrls,
-        cleanQuery,
-        fallbackKind: cleanVenueType === 'hotels' ? 'Hotel' : 'Restaurant',
+  // Both searches must use one reference point. A map centre is not the user's GPS position.
+  const requests = [primaryQuery, secondaryQuery].filter(Boolean);
+  const responses = await Promise.allSettled(
+    requests.map(q => fetchSerperPlaces(q, ll, { axiosImpl, timeoutMs }))
+  );
+  if (responses.every(result => result.status === 'rejected')) throw responses[0].reason;
+  const pages = responses.map(result => result.status === 'fulfilled' ? result.value : null);
+  const origin = gps || pages.find(page => page?.center)?.center;
+  const restaurants = [];
+  const seen = new Set();
+  const count = Math.max(...pages.map(page => page?.places.length || 0));
+  for (let i = 0; i < count; i++) {
+    for (const [index, page] of pages.entries()) {
+      const place = page?.places[i];
+      if (!place) continue;
+      const venue = mapSerperPlace(place, i + index * 100, {
+        origin, areaForUrls: resolvedArea || cleanArea, cleanQuery,
+        fallbackKind: index === 1 || cleanVenueType === 'hotels' ? 'Hotel' : 'Restaurant',
       });
-      if (!mapped.name) continue;
-      const dedupeKey = mapped.cid ? `cid:${mapped.cid}` : `name:${mapped.name.toLowerCase()}`;
-      if (seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      restaurants.push(mapped);
+      if (!venue.name) continue;
+      const key = place.cid || place.placeId || [venue.name, venue.address].join('|').toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      restaurants.push(venue);
     }
   }
 
-  if (hasCoords) {
+  // Rank the complete response before applying the requested page size.
+  if (origin) {
     restaurants.sort((a, b) => {
       if (a.distanceKm !== null && b.distanceKm !== null) return a.distanceKm - b.distanceKm;
       if (a.distanceKm !== null) return -1;
@@ -206,9 +182,10 @@ export async function searchNearbyRestaurants(
     resolvedArea: resolvedArea || '',
     venueType: cleanVenueType,
     restaurants,
+    distanceOrigin: gps ? 'gps' : origin ? 'map' : null,
     cached: false,
     source: 'serper-maps',
   };
   setCached(placesCache, cacheKey, out);
-  return out;
+  return { ...out, restaurants: restaurants.slice(0, maxItems) };
 }

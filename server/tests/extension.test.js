@@ -144,6 +144,16 @@ test('MV3 worker preserves checkout across menu views and compares only matching
     assert.equal(result.comparison.savings, 0);
   }
   await send({ type: 'CLEAR_FOOD_CARTS' });
+  await Promise.all([compare({ ...checkout.cart, outletArea: 'Malpura' }),
+    compare({ ...second, outletArea: 'Shahganj' })]);
+  const mismatched = await send({ type: 'GET_FOOD_CARTS' });
+  assert.equal(mismatched.carts.length, 2);
+  assert.equal(mismatched.comparison.cheapest, null);
+  const corrected = await compare({ ...second, outletArea: 'Malpura', finalTotal: 230.25 });
+  assert.equal(corrected.comparison.savings, 15.25);
+  storage.compario_food_carts[0].capturedAt = new Date(Date.now() - 31 * 60000).toISOString();
+  assert.equal((await send({ type: 'GET_FOOD_CARTS' })).comparison.cheapest, null);
+  await send({ type: 'CLEAR_FOOD_CARTS' });
   assert.deepEqual((await send({ type: 'GET_FOOD_CARTS' })).carts, []);
 });
 

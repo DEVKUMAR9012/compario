@@ -14,6 +14,16 @@ interface GoogleOAuth2Client {
 }
 
 interface GoogleAccountsNamespace {
+  id?: {
+    initialize: (config: {
+      client_id: string;
+      auto_select: boolean;
+      callback: (response: { credential?: string }) => void;
+    }) => void;
+    prompt: () => void;
+    cancel: () => void;
+    disableAutoSelect: () => void;
+  };
   oauth2: {
     initTokenClient: (config: {
       client_id: string;
@@ -58,6 +68,7 @@ export function loadGoogleIdentityScript(): Promise<void> {
       existing.addEventListener(
         'error',
         () => {
+          existing.remove();
           gsiLoadPromise = null;
           reject(new Error('Failed to load Google Sign-In script.'));
         },
@@ -72,6 +83,7 @@ export function loadGoogleIdentityScript(): Promise<void> {
     script.defer = true;
     script.onload = () => resolve();
     script.onerror = () => {
+      script.remove();
       gsiLoadPromise = null;
       reject(new Error('Failed to load Google Sign-In script. Check your internet connection.'));
     };
@@ -79,6 +91,47 @@ export function loadGoogleIdentityScript(): Promise<void> {
   });
 
   return gsiLoadPromise;
+}
+
+const SIGNED_OUT = 'compario_google_signed_out';
+
+export function disableGoogleAutoSignIn() {
+  // Restored sessions may never have loaded GIS, so keep the opt-out across reloads.
+  localStorage.setItem(SIGNED_OUT, '1');
+  window.google?.accounts?.id?.disableAutoSelect();
+}
+
+export function allowGoogleAutoSignIn() {
+  localStorage.removeItem(SIGNED_OUT);
+}
+
+/** One attempt after session restoration. Google decides whether consent or a chooser is needed. */
+export async function startGoogleOneTap(
+  getConfig: () => Promise<{ googleClientId: string }>,
+  signIn: (credential: string) => Promise<unknown>,
+  signal: AbortSignal,
+) {
+  const stopped = () => signal.aborted || Boolean(localStorage.getItem(SIGNED_OUT));
+  if (stopped()) return;
+  const { googleClientId } = await getConfig();
+  if (!googleClientId || stopped()) return;
+  await loadGoogleIdentityScript();
+  const id = window.google?.accounts?.id;
+  if (!id || stopped()) return;
+
+  let received = false;
+  id.initialize({
+    client_id: googleClientId,
+    auto_select: true,
+    callback: ({ credential }) => {
+      if (received || !credential || stopped()) return;
+      received = true;
+      // A rejected credential must leave all manual sign-in options available.
+      void signIn(credential).catch(() => {});
+    },
+  });
+  signal.addEventListener('abort', () => id.cancel(), { once: true });
+  id.prompt();
 }
 
 /** Open the Google OAuth account picker popup and resolve with an OAuth access token. */

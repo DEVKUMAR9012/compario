@@ -1,15 +1,14 @@
+import { CheckoutSync } from './food/CheckoutSync';
 import '../components/food-motion.css';
 import { useFoodComparison } from './food/useFoodComparison';
 import { FoodBowl } from './food/FoodBowl';
 import {
   UtensilsCrossed,
-  Puzzle,
   ChevronDown,
   Navigation,
   Loader2,
   Search,
   MapPin,
-  CheckCircle2,
   TrendingDown,
   Star,
   Sparkles,
@@ -41,8 +40,7 @@ export default function FoodCompare() {
     setCoords, geoLoading, geoError,
     submittedSearch, setSubmittedSearch, setSelectedRestaurant, nearbyQuery, restaurants,
     activeRestaurant, compareNearbyQuery, platformsQuery, handleUseGps, handleSearchSubmit,
-    sortedCards, lowestVerifiedOffer, extensionCarts, useExtensionCarts,
-    setUseExtensionCarts, breakdownRef,
+    sortedCards, lowestVerifiedOffer, breakdownRef,
     prefillDishFromSnippet,
   } = model;
   const hasArea = Boolean(submittedSearch.area || submittedSearch.lat !== null);
@@ -58,7 +56,7 @@ export default function FoodCompare() {
             One craving. <span className="block text-emerald-700 lg:inline">Best price.</span>
           </h1>
           <p className="mt-3 text-sm leading-relaxed text-slate-600 min-[400px]:max-w-[65%] sm:text-base">
-            Compare nearby restaurants on Swiggy, Zomato and Magicpin.
+            Find top-rated places nearby and compare Swiggy, Zomato and Magicpin.
           </p>
         </div>
         <form onSubmit={handleSearchSubmit} className="relative grid gap-1.5 rounded-2xl border border-emerald-900/10 bg-white p-2 shadow-[0_8px_28px_-10px_#064e3b35] md:grid-cols-[1.1fr_1fr_auto]">
@@ -87,6 +85,10 @@ export default function FoodCompare() {
         </form>
         {geoError && <p role="alert" className="mt-3 text-sm text-red-700">{geoError}</p>}
         <div className="mt-4 flex flex-wrap items-center gap-2">
+          <button type="button" disabled={geoLoading} onClick={handleUseGps}
+            className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800">
+            <Navigation size={14} /> {geoLoading ? 'Locating…' : 'Use my location'}
+          </button>
           {['', ...QUICK_CRAVINGS].map(craving => (
             <button key={craving} type="button" aria-pressed={dishInput.toLowerCase() === craving.toLowerCase()}
               onClick={() => {
@@ -122,6 +124,7 @@ export default function FoodCompare() {
                   key={typeVal}
                   type="button"
                   onClick={() => {
+                    setShowAllPlaces(false);
                     setVenueType(typeVal);
                     setSelectedRestaurant(null);
                     setSubmittedSearch((prev) => ({ ...prev, venueType: typeVal }));
@@ -143,6 +146,7 @@ export default function FoodCompare() {
                   type="button"
                   onClick={() => {
                     setCoords(null);
+                    setShowAllPlaces(false);
                     setAreaInput(area);
                     setSelectedRestaurant(null);
                     setSubmittedSearch((prev) => ({
@@ -165,44 +169,10 @@ export default function FoodCompare() {
           </div>
         </details>
       </section>
-      <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm font-semibold text-emerald-700">
-        <a href="#food-cart" className="hover:underline">Compare checkout totals ↓</a>
-        <details className="group relative">
-          <summary className="flex cursor-pointer list-none items-center gap-2">
-            <Puzzle className="size-4" /> Sync browser carts <ChevronDown className="size-4 group-open:rotate-180" />
-          </summary>
-          <p className="mt-2 max-w-md text-sm font-normal leading-relaxed text-slate-600">
-            <a href="/extension" className="font-semibold text-emerald-700 underline">Install the desktop extension</a>, then open the same order on each delivery site. Return here to compare captured bills.
-          </p>
-        </details>
-      </div>
-
-      {/* Extension Cart Sync Notice */}
-      {extensionCarts.length > 0 && (
-        <section className="rounded-2xl border border-emerald-300 bg-emerald-50/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 text-emerald-900 font-bold text-sm">
-              <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-              <span>Live Carts Synced from Extension ({extensionCarts.length} platforms)</span>
-            </div>
-            <p className="text-xs text-emerald-800 mt-0.5">
-              {extensionCarts
-                .map((c) => `${c.platform}: ${formatInr(c.finalTotal || c.itemSubtotal || 0)}`)
-                .join(' · ')}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setUseExtensionCarts((v) => !v)}
-            className="px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 transition-colors cursor-pointer self-start sm:self-center"
-          >
-            {useExtensionCarts ? 'Using Synced Carts ✓' : 'Load Synced Carts'}
-          </button>
-        </section>
-      )}
+      <CheckoutSync {...model} />
 
       {hasArea && <>
-      <section className="flex flex-col md:flex-row md:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
+      <section className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm">
         <div className="text-xs sm:text-sm text-slate-700 font-medium">
           {nearbyQuery.isLoading ? (
             <span className="inline-flex items-center gap-2 text-slate-600">
@@ -239,9 +209,10 @@ export default function FoodCompare() {
         <div className="flex max-w-full flex-wrap items-center gap-1 rounded-2xl bg-slate-100 p-1 self-start md:self-auto md:shrink-0">
           {(
             [
-              ['best-price', 'Best price', TrendingDown],
+              ['recommended', 'Top picks', Sparkles],
               ['nearby', 'Nearby', MapPin],
               ['top-rated', 'Top rated', Star],
+              ['best-price', 'Best price', TrendingDown],
               ...(savedVenueIds.length > 0
                 ? ([['saved', `Saved (${savedVenueIds.length})`, Heart]] as const)
                 : []),
@@ -252,7 +223,12 @@ export default function FoodCompare() {
               <button
                 key={mode}
                 type="button"
-                onClick={() => setSortMode(mode)}
+                aria-pressed={active}
+                onClick={() => {
+                  setSortMode(mode);
+                  setShowAllPlaces(false);
+                  if (mode === 'nearby' && !nearbyQuery.data?.distanceOrigin && !geoLoading) handleUseGps();
+                }}
                 className={`inline-flex items-center gap-1 rounded-xl px-2 py-2 sm:px-3.5 text-xs font-semibold transition-all cursor-pointer ${active
                   ? 'bg-emerald-700 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-950'
@@ -266,13 +242,32 @@ export default function FoodCompare() {
         </div>
       </section>
 
-      {/* 2-Column Food Comparison Grid (Matching Screenshot Layout in Clean Light Emerald Theme) */}
+      {!!restaurants.length && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
+          <p>{sortMode === 'recommended' ? 'Top picks weigh ratings, review count and proximity. ' : ''}
+            {nearbyQuery.data?.distanceOrigin === 'gps' ? 'Straight-line distances from your location.'
+              : nearbyQuery.data?.distanceOrigin === 'map' ? 'Straight-line distances from the map centre.'
+              : 'Use your location to see distances.'}
+          </p>
+          {nearbyQuery.data?.distanceOrigin !== 'gps' && (
+            <button type="button" disabled={geoLoading} onClick={() => { setSortMode('nearby'); handleUseGps(); }}
+              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline">
+              <Navigation size={13} /> Sort from my location
+            </button>
+          )}
+        </div>
+      )}
+      {restaurants.length > 0 && (
+        <p className="px-1 text-xs text-slate-600">
+          <strong className="text-slate-900">Search ↗</strong> opens platform results when we can’t confirm the outlet. Check the address before ordering.
+        </p>
+      )}
       {nearbyQuery.isLoading ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {[1, 2, 3, 4].map((idx) => (
             <div
               key={idx}
-              className="fm-shimmer h-56 rounded-2xl border border-slate-200 p-5"
+              className="fm-shimmer h-96 rounded-2xl border border-slate-200 p-5"
             />
           ))}
         </div>
@@ -282,7 +277,7 @@ export default function FoodCompare() {
         </div>
       ) : sortedCards.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
-          No matching hotels or restaurants found. Try another craving, city, or reset filters.
+          {sortMode === 'saved' ? 'No saved places in these results. Try Top picks.' : 'No matches here. Try another dish or area.'}
         </div>
       ) : (
         <section className="space-y-4">
@@ -292,7 +287,7 @@ export default function FoodCompare() {
             ))}
           </div>
 
-          {restaurants.length > 8 && (
+          {(sortMode === 'saved' ? restaurants.filter(item => savedVenueIds.includes(item.id)).length : restaurants.length) > 8 && (
             <div className="flex justify-center">
               <button
                 type="button"
@@ -300,8 +295,8 @@ export default function FoodCompare() {
                 className="rounded-full border border-slate-200 bg-white px-5 py-2 text-xs font-semibold text-slate-700 hover:border-emerald-400 hover:text-emerald-800 transition-colors cursor-pointer shadow-sm"
               >
                 {showAllPlaces
-                  ? 'Show Top 8 Compared Places'
-                  : `Show All ${restaurants.length} Nearby Places`}
+                  ? 'Show fewer places'
+                  : `Show all places`}
               </button>
             </div>
           )}
@@ -325,7 +320,7 @@ export default function FoodCompare() {
                 {activeRestaurant.name}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Live Swiggy, Zomato, Magicpin, EatSure &amp; direct site check
+                {activeRestaurant.address}
               </p>
             </div>
             {platformsQuery.data?.cached && (
@@ -335,7 +330,7 @@ export default function FoodCompare() {
             )}
           </div>
 
-          {platformsQuery.isLoading ? (
+          {platformsQuery.isLoading || compareNearbyQuery.isLoading ? (
             <div className="py-10 text-center">
               <Loader2 className="w-7 h-7 animate-spin text-emerald-700 mx-auto mb-2" />
               <p className="text-xs text-slate-500">
@@ -426,7 +421,7 @@ export default function FoodCompare() {
       </section>
 
       {/* Overall Area Platform Leaderboard (Below Breakdown) */}
-      {compareNearbyQuery.data && compareNearbyQuery.data.checkedCount > 0 && (
+      {compareNearbyQuery.data && compareNearbyQuery.data.overallPlatforms.length > 0 && (
         <section className="rounded-3xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>

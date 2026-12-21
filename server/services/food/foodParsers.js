@@ -114,12 +114,11 @@ export function normalizeFoodPlatformUrl(rawUrl = '') {
   }
 }
 
-export function buildFoodPlatformSearchUrls(restaurant, area = '', dish = '') {
+export function buildFoodPlatformSearchUrls(restaurant, area = '') {
   const qRestaurant = normalizeSpace([restaurant, area].filter(Boolean).join(' '));
-  const qMenu = normalizeSpace([restaurant, dish, area].filter(Boolean).join(' '));
   return {
     Zomato: `https://www.zomato.com/search?q=${encodeURIComponent(qRestaurant)}`,
-    Swiggy: `https://www.swiggy.com/search?query=${encodeURIComponent(qMenu || qRestaurant)}`,
+    Swiggy: `https://www.swiggy.com/search?query=${encodeURIComponent(qRestaurant)}`,
     Magicpin: `https://www.magicpin.in/india/All/Search/?query=${encodeURIComponent(qRestaurant)}`,
     EatSure: `https://www.eatsure.com/search?q=${encodeURIComponent(qRestaurant)}`,
   };

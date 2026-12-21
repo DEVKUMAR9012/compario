@@ -3,7 +3,7 @@ import { isMongoConnected } from './db.js';
 import * as mongo from './repositories/mongoProductRepo.js';
 import * as local from './repositories/jsonFallbackRepo.js';
 import {
-  createError, slugify, toArray, computeNormalizedName, extractIncomingListings,
+  ELECTRONICS_CATEGORY_SLUGS, createError, slugify, toArray, computeNormalizedName, extractIncomingListings,
   findBestMatchIndex, normalizeAlertChannels, serializeProduct,
 } from './productDomain.js';
 import { normalizeStoreName } from './services/crossStoreMatcher.js';
@@ -30,22 +30,7 @@ function repository() {
   return local;
 }
 
-const ELECTRONICS_CATEGORY_SLUGS = new Set([
-  'smartphones',
-  'laptops',
-  'headphones',
-  'smartwatches',
-  'monitors',
-  'gaming',
-  'cameras',
-  'accessories',
-  'tablets',
-  'smart-tvs',
-  'speakers-audio',
-  'appliances',
-  'pc-components',
-  'networking-printers',
-]);
+
 
 // Serialized products are replaced after writes. Weak keys release the search
 // index when the corresponding catalog snapshot expires.

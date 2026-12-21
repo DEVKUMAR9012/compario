@@ -73,6 +73,17 @@ const userSchema = new mongoose.Schema(
       whatsapp: { type: Boolean, default: true },
       telegram: { type: Boolean, default: true },
     },
+    searchTopics: { type: [String], default: [] },
+    feedEvents: {
+      type: [{
+        _id: false,
+        type: { type: String, enum: ['search', 'view', 'category', 'wishlist', 'alert'], required: true },
+        topic: String,
+        productId: String,
+        at: { type: Number, required: true },
+      }],
+      default: [],
+    },
     wishlist: [
       {
         type: String, // product IDs

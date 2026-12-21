@@ -15,7 +15,7 @@ function buildVenueCardComparison(platforms = [], dishQuery = '') {
 
   for (const plat of CARD_PLATFORMS) {
     const offer = byName.get(plat);
-    if (!offer) continue;
+    if (offer?.urlType !== 'verified_listing') continue;
     const pickedDish =
       (dishQuery && offer.dishMentions?.find((d) => d.matchesQuery)) ||
       offer.dishMentions?.[0] ||
@@ -119,7 +119,8 @@ export async function compareNearbyPlatforms(
         const res = await findRestaurantPlatforms(
           {
             restaurant: item.name,
-            area: area || item.address || '',
+            address: item.address || '',
+            area: area || '',
             dish,
             website: item.website || '',
           },
@@ -150,7 +151,7 @@ export async function compareNearbyPlatforms(
       });
 
       for (const p of res.platforms) {
-        if (p.platformKey === 'direct') continue;
+        if (p.platformKey === 'direct' || p.urlType !== 'verified_listing') continue;
         const curr = platformAgg.get(p.platform) || {
           platform: p.platform,
           verifiedCount: 0,

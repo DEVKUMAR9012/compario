@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import { compareFoodVenues } from '../../src/lib/foodRanking.js';
 
 process.env.NODE_ENV = 'test';
 process.env.SERPER_API_KEY = 'test-serper-key';
@@ -37,6 +38,56 @@ function startTestServer(router) {
     });
   });
 }
+
+test('nearby results use real venue metadata, rank before limiting, and separate map centre from GPS', async () => {
+  clearFoodCache();
+  const photo = 'https://lh3.googleusercontent.com/venue-photo';
+  let calls = 0;
+  const axiosImpl = {
+    async post() {
+      calls++;
+      return { data: { ll: '@28.63,77.22,14z', places: [
+        { title: 'Cafe', address: 'West', type: 'Cafe', latitude: 28.61, longitude: 77.22,
+          rating: 9, thumbnailUrl: 'https://googleusercontent.com.invalid/photo' },
+        { title: 'Cafe', address: 'East', type: 'Bakery', latitude: 28.631, longitude: 77.22,
+          rating: '4.6', ratingCount: '1,240', thumbnailUrl: photo },
+        { title: 'No coordinates', latitude: null, longitude: null, rating: 0, imageUrl: 'javascript:alert(1)' },
+      ] } };
+    },
+  };
+  const params = { area: 'New Delhi', venueType: 'restaurants' };
+  const first = await searchNearbyRestaurants({ ...params, limit: 1 }, { axiosImpl });
+  assert.equal(first.distanceOrigin, 'map');
+  assert.equal(first.restaurants.length, 1);
+  const venue = first.restaurants[0];
+  assert.equal(venue.category, 'Bakery');
+  assert.equal(venue.photoUrl, photo);
+  assert.equal(venue.rating, 4.6);
+  assert.equal(venue.ratingCount, 1240);
+  const full = await searchNearbyRestaurants(params, { axiosImpl });
+  assert.equal(calls, 1);
+  assert.equal(full.restaurants.length, 3);
+  assert.equal(full.restaurants[1].rating, null);
+  assert.equal(full.restaurants[1].photoUrl, null);
+  assert.equal(full.restaurants[2].distanceKm, null);
+  assert.equal(full.restaurants[2].photoUrl, null);
+  const gps = await searchNearbyRestaurants({ ...params, lat: 28.61, lng: 77.22 }, { axiosImpl });
+  assert.equal(gps.distanceOrigin, 'gps');
+  assert.equal(gps.restaurants[0].address, 'West');
+  assert.equal(gps.restaurants[0].distanceKm, 0);
+  await assert.rejects(searchNearbyRestaurants({ ...params, lat: 91, lng: 77 }, { axiosImpl }), { statusCode: 400 });
+});
+
+test('top picks balance proximity and confidence while rating and distance can be sorted separately', () => {
+  const distant = { rating: 5, ratingCount: 1, distanceKm: 20 };
+  const popular = { rating: 4.6, ratingCount: 500, distanceKm: 1 };
+  const nearest = { rating: 3, ratingCount: 4, distanceKm: 0 };
+  const venues = [distant, nearest, popular];
+  assert.equal([...venues].sort(compareFoodVenues)[0], popular);
+  assert.equal([...venues].sort((a,b) => compareFoodVenues(a,b,'top-rated'))[0], distant);
+  assert.equal([...venues].sort((a,b) => compareFoodVenues(a,b,'nearby'))[0], nearest);
+  assert.ok(compareFoodVenues({ distanceKm: null, rating: 5 }, nearest, 'nearby') > 0);
+});
 
 test('food parsers extract cost-for-two, dish snippets, distance, and reject opaque Google goto redirects', () => {
   assert.equal(parseCostForTwo('Connaught Place · Average Cost ₹1,200 for two people (approx.)'), 1200);
@@ -225,14 +276,72 @@ test('searchNearbyRestaurants and findRestaurantPlatforms cache results and pres
   assert.equal(hotelSearch.restaurants[0].venueKind, 'Hotel');
 
   const batchSummary = await compareNearbyPlatforms(
-    { restaurants: [nearby1.restaurants[1], hotelSearch.restaurants[0]], area: 'Connaught Place', limit: 2 },
+    { restaurants: [nearby1.restaurants[0], hotelSearch.restaurants[0]], area: 'Connaught Place', limit: 2 },
     { axiosImpl: mockAxios }
   );
   assert.equal(batchSummary.checkedCount, 2);
+  assert.equal(batchSummary.venues[0].name, 'Biryani Blues');
+  assert.equal(batchSummary.venues[1].cardComparison.cheapestPrice, null);
+  assert.equal(batchSummary.venues[1].cardComparison.savingsAmount, 0);
   assert.equal(batchSummary.recommendedPlatform?.platform, 'Swiggy');
   assert.equal(batchSummary.venues[0].cardComparison?.cheapestPlatform, 'Swiggy');
   assert.equal(batchSummary.venues[0].cardComparison?.cheapestPrice, 1000);
   assert.equal(batchSummary.venues[0].cardComparison?.savingsAmount, 200);
+});
+
+test('unrelated, misleading and opaque results cannot provide a link, price, rating or winner', async () => {
+  clearFoodCache();
+  const organic = [
+    { title: 'The Village Cafe, Shahganj, Agra', link: 'https://www.zomato.com/agra/the-village-cafe-3-shahganj' },
+    { title: 'The Village Cafe and Bar, Malpura', link: 'https://www.swiggy.com/city/agra/other-malpura-rest123' },
+    { title: 'The Village Cafe and Bar', link: 'https://www.google.com/goto?url=CAESopaque', displayedLink: 'magicpin.in' },
+    { title: 'The Village Cafe and Bar', link: 'https://other.example/agra/the-village-cafe-and-bar-malpura', displayedLink: 'zomato.com' },
+  ].map(item => ({ ...item, snippet: '₹400 for two · Noodles ₹120', rating: 5 }));
+  const axiosImpl = { post: async () => ({ data: { organic } }) };
+  const restaurants = [{ id: 'one', name: 'The Village Cafe and Bar', address: 'Raghav Complex, Malpura, Uttar Pradesh 283102, India' }];
+  const batch = await compareNearbyPlatforms({ restaurants, area: 'Agra', dish: 'Noodles' }, { axiosImpl });
+  assert.equal(batch.recommendedPlatform, null);
+  assert.equal(batch.venues[0].cardComparison.cheapestPrice, null);
+  for (const p of batch.venues[0].platforms) {
+    assert.equal(p.urlType, 'search_fallback');
+    assert.equal(p.rating, null);
+    assert.equal(p.costForTwo, null);
+    assert.deepEqual(p.dishMentions, []);
+    const url = decodeURIComponent(p.url);
+    assert.match(url, /The Village Cafe and Bar/);
+    assert.match(url, /malpura/i);
+    assert.doesNotMatch(url, /noodles|shahganj/i);
+  }
+});
+
+test('Freaky matches only the selected outlet, isolates cache by address and never merges other prices', async () => {
+  clearFoodCache();
+  const organic = [
+    { title: 'Freaky, Shahganj', link: 'https://www.zomato.com/agra/freaky-shahganj', snippet: '₹500 for two', rating: 4.9 },
+    { title: 'Freaky, Malpura', link: 'https://www.zomato.com/agra/freaky-malpura/order?ref=search', rating: 4.3 },
+    { title: 'Freaky, Malpura', link: 'https://www.zomato.com/mumbai/freaky-malpura-mumbai', snippet: '₹100 for two' },
+    { title: 'Freaky, Malpura', link: 'https://www.zomato.com/agra/freaky-malpura-north', snippet: '₹300 for two' },
+    { title: 'Freaky Pizza, Malpura', link: 'https://www.swiggy.com/city/agra/freaky-pizza-malpura-rest333', snippet: '₹200 for two' },
+    { title: 'Order from Freaky online in Agra', link: 'https://www.swiggy.com/city/agra/freaky-malpura-rest123', snippet: '₹650 for two' },
+    { title: 'Freaky, Malpura', link: 'https://magicpin.in/Agra/Malpura/Restaurant/Freaky/store/abc123/' },
+  ];
+  const axiosImpl = { post: async () => ({ data: { organic } }) };
+  const lookup = address => findRestaurantPlatforms({ restaurant: 'Freaky', address, area: 'Agra' }, { axiosImpl });
+  const first = await lookup('Malpura, Agra');
+  const get = (result, name) => result.platforms.find(p => p.platform === name);
+  assert.equal(get(first, 'Zomato').url, 'https://www.zomato.com/agra/freaky-malpura/order');
+  assert.equal(get(first, 'Zomato').costForTwo, null);
+  assert.equal(get(first, 'Zomato').rating, 4.3);
+  assert.match(get(first, 'Swiggy').url, /rest123$/);
+  assert.equal(get(first, 'Magicpin').urlType, 'verified_listing');
+  assert.equal(first.verdict.cheapestByCost.savingsVsHighest, 0);
+  const other = await lookup('Shahganj, Agra');
+  assert.equal(get(other, 'Zomato').costForTwo, 500);
+  assert.equal(get(other, 'Swiggy').urlType, 'search_fallback');
+  assert.equal(get(other, 'Magicpin').urlType, 'search_fallback');
+  organic.push({ title: 'Freaky, Malpura', link: 'https://www.swiggy.com/city/agra/freaky-malpura-rest456' });
+  clearFoodCache();
+  assert.equal(get(await lookup('Malpura, Agra'), 'Swiggy').urlType, 'search_fallback');
 });
 
 test('searchNearbyRestaurants merges restaurants and hotels without compound "and" query when venueType is all and query is empty', async () => {

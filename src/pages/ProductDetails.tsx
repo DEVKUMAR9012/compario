@@ -21,7 +21,6 @@ import {
   Plus,
 } from 'lucide-react';
 import BuyVerdictMeter from '../components/BuyVerdictMeter';
-import DealIntelligenceSection from '../components/DealIntelligenceSection';
 import LogoBadge from '../components/LogoBadge';
 import PriceChart from '../components/PriceChart';
 import ProductImage from '../components/ProductImage';
@@ -29,6 +28,7 @@ import MarketplaceTable from '../components/MarketplaceTable';
 import PriceAlertModal from '../components/PriceAlertModal';
 import SimilarProductsShelf from '../components/SimilarProductsShelf';
 import { useAuth } from '../contexts/AuthContext';
+import { useFeedHistory } from '../lib/productFeed';
 import { getBrandLogo, getStoreLogo } from '../lib/logos';
 import { isExcludedInternationalStoreUrl } from '../lib/indianStores';
 import { getPriceHistoryReadiness } from '../lib/priceHistory';
@@ -127,7 +127,9 @@ export default function ProductDetails() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, loading: restoring } = useAuth();
+  const { mutate: record } = useFeedHistory();
+  const viewed = useRef('');
 
   const [activeImage, setActiveImage] = useState(0);
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
@@ -153,8 +155,16 @@ export default function ProductDetails() {
     enabled: Boolean(id),
   });
 
+  // One detail view covers cards, keyboard navigation and direct links.
+  // Refetches, StrictMode and a login change must not replay that view.
+  useEffect(() => {
+    if (restoring || !product?.id || viewed.current === product.id) return;
+    viewed.current = product.id;
+    record({ type: 'view', productId: product.id });
+  }, [restoring, product?.id, record]);
+
   const { data: wishlist = [] } = useQuery({
-    queryKey: ['wishlist'],
+    queryKey: ['wishlist', user?.id],
     queryFn: fetchWishlist,
     enabled: Boolean(user),
   });
@@ -691,13 +701,6 @@ export default function ProductDetails() {
           }}
         />
       </section>
-
-      {/* Deal Intelligence & Bank Savings */}
-      <DealIntelligenceSection
-        key={product.id}
-        product={product}
-        bestOffer={bestOffer}
-      />
 
       {/* Marketplace Comparison */}
       <section className="pt-4">

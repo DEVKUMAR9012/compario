@@ -3,7 +3,9 @@ import { type FoodVenueType, type NearbyRestaurant, type NearbyPlatformVenue } f
 import { useQuery } from '@tanstack/react-query';
 import { fetchNearbyRestaurants, compareNearbyPlatformsApi, fetchRestaurantPlatforms } from '../../lib/api';
 
-type SortMode = 'best-price' | 'nearby' | 'top-rated' | 'saved';
+import { compareFoodVenues } from '../../lib/foodRanking';
+
+type SortMode = 'recommended' | 'best-price' | 'nearby' | 'top-rated' | 'saved';
 
 const SAVED_STORAGE_KEY = 'compario_saved_food_venues';
 
@@ -20,9 +22,9 @@ function loadSavedVenues(): string[] {
 
 export function useNearbyFoodSearch() {
   const [dishInput, setDishInput] = useState('');
-  const [areaInput, setAreaInput] = useState('');
-  const [venueType, setVenueType] = useState<FoodVenueType>('all');
-  const [sortMode, setSortMode] = useState<SortMode>('best-price');
+  const [areaInput, updateArea] = useState('');
+  const [venueType, setVenueType] = useState<FoodVenueType>('restaurants');
+  const [sortMode, setSortMode] = useState<SortMode>('recommended');
   const [showAllPlaces, setShowAllPlaces] = useState(false);
   const [savedVenueIds, setSavedVenueIds] = useState<string[]>(loadSavedVenues);
   const [rideKey, setRideKey] = useState(0);
@@ -30,7 +32,13 @@ export function useNearbyFoodSearch() {
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState('');
-  const autoGeoCheckedRef = useRef(false);
+  const locationRevision = useRef(0);
+  const setAreaInput = (value: string) => {
+    locationRevision.current++;
+    updateArea(value);
+    setGeoLoading(false);
+    setGeoError('');
+  };
   const [submittedSearch, setSubmittedSearch] = useState<{
     area: string;
     query: string;
@@ -40,13 +48,14 @@ export function useNearbyFoodSearch() {
   }>({
     area: '',
     query: '',
-    venueType: 'all',
+    venueType: 'restaurants',
     lat: null,
     lng: null,
   });
 
   const [selectedRestaurant, setSelectedRestaurant] = useState<NearbyRestaurant | null>(null);
   const toggleSaveVenue = (id: string) => {
+    if (sortMode === 'saved' && savedVenueIds.length === 1 && savedVenueIds.includes(id)) setSortMode('recommended');
     setSavedVenueIds((prev) => {
       const next = prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id];
       try {
@@ -85,21 +94,20 @@ export function useNearbyFoodSearch() {
     retry: 1,
   });
 
-  const restaurants = useMemo(() => nearbyQuery.data?.restaurants || [], [nearbyQuery.data]);
+  const restaurants = useMemo(
+    () => [...(nearbyQuery.data?.restaurants || [])].sort(compareFoodVenues), [nearbyQuery.data]
+  );
   const activeRestaurant = useMemo(() => {
-    if (selectedRestaurant && restaurants.some((r) => r.id === selectedRestaurant.id)) {
-      return selectedRestaurant;
-    }
-    return restaurants[0] || null;
+    return restaurants.find(r => r.id === selectedRestaurant?.id) || restaurants[0] || null;
   }, [selectedRestaurant, restaurants]);
 
   const resolvedSearchArea =
-    nearbyQuery.data?.resolvedArea || submittedSearch.area || activeRestaurant?.address || '';
+    nearbyQuery.data?.resolvedArea || submittedSearch.area || '';
 
   const compareNearbyQuery = useQuery({
     queryKey: [
       'food-compare-nearby',
-      restaurants.slice(0, 8).map((r) => r.id).join('|'),
+      restaurants.slice(0, 8).map(r => [r.id, r.name, r.address, r.website]),
       resolvedSearchArea,
       submittedSearch.query,
     ],
@@ -127,7 +135,6 @@ export function useNearbyFoodSearch() {
     const map = new Map<string, NearbyPlatformVenue>();
     for (const v of compareNearbyQuery.data?.venues || []) {
       map.set(v.id, v);
-      map.set(v.name, v);
     }
     return map;
   }, [compareNearbyQuery.data]);
@@ -135,18 +142,23 @@ export function useNearbyFoodSearch() {
   const platformsQuery = useQuery({
     queryKey: [
       'food-platforms',
+      activeRestaurant?.id || '',
       activeRestaurant?.name || '',
+      activeRestaurant?.address,
+      activeRestaurant?.website,
       resolvedSearchArea,
       submittedSearch.query,
     ],
     queryFn: () =>
       fetchRestaurantPlatforms({
         restaurant: activeRestaurant!.name,
-        area: resolvedSearchArea || activeRestaurant!.address,
+        area: resolvedSearchArea,
+        address: activeRestaurant!.address,
         dish: submittedSearch.query,
         website: activeRestaurant!.website,
       }),
-    enabled: Boolean(activeRestaurant?.name),
+    // Let the batch warm the platform cache before requesting the open breakdown.
+    enabled: Boolean(activeRestaurant?.name) && !compareNearbyQuery.isLoading,
     staleTime: 10 * 60 * 1000,
     retry: 1,
   });
@@ -156,14 +168,17 @@ export function useNearbyFoodSearch() {
       setGeoError('Browser geolocation is not supported on this device.');
       return;
     }
+    const revision = ++locationRevision.current;
     setGeoError('');
     setGeoLoading(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (revision !== locationRevision.current) return;
+        setShowAllPlaces(false);
         const lat = Number(pos.coords.latitude.toFixed(5));
         const lng = Number(pos.coords.longitude.toFixed(5));
         setCoords({ lat, lng });
-        setAreaInput('');
+        updateArea('');
         setGeoLoading(false);
         setRideKey((k) => k + 1);
         setSelectedRestaurant(null);
@@ -176,6 +191,7 @@ export function useNearbyFoodSearch() {
         }));
       },
       (err) => {
+        if (revision !== locationRevision.current) return;
         setGeoLoading(false);
         setGeoError(
           err.message || 'Location permission denied. Enter your area or pincode above.'
@@ -186,19 +202,20 @@ export function useNearbyFoodSearch() {
   }, [dishInput]);
 
   useEffect(() => {
-    if (autoGeoCheckedRef.current) return;
-    autoGeoCheckedRef.current = true;
+    const revision = locationRevision.current;
+    let active = true;
     if (!navigator.permissions?.query || !navigator.geolocation) return;
     navigator.permissions
       .query({ name: 'geolocation' })
       .then((status) => {
-        if (status.state === 'granted') {
+        if (active && revision === locationRevision.current && status.state === 'granted') {
           navigator.geolocation.getCurrentPosition(
             (pos) => {
+              if (!active || revision !== locationRevision.current) return;
               const lat = Number(pos.coords.latitude.toFixed(5));
               const lng = Number(pos.coords.longitude.toFixed(5));
               setCoords({ lat, lng });
-              setAreaInput('');
+              updateArea('');
               setSubmittedSearch((prev) => ({ ...prev, area: '', lat, lng }));
             },
             () => {
@@ -211,6 +228,7 @@ export function useNearbyFoodSearch() {
       .catch(() => {
         // Ignore unsupported permissions query
       });
+    return () => { active = false; };
   }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -238,7 +256,7 @@ export function useNearbyFoodSearch() {
   const sortedCards = useMemo(() => {
     const enriched = restaurants.map((rest) => ({
       rest,
-      compared: venueCompareMap.get(rest.id) || venueCompareMap.get(rest.name) || null,
+      compared: venueCompareMap.get(rest.id) || null,
     }));
 
     const filtered =
@@ -247,35 +265,27 @@ export function useNearbyFoodSearch() {
         : enriched;
 
     const ranked = filtered.sort((a, b) => {
-      if (sortMode === 'nearby') {
-        const da = a.rest.distanceKm ?? 9999;
-        const db = b.rest.distanceKm ?? 9999;
-        if (da !== db) return da - db;
-        return (b.rest.rating || 0) - (a.rest.rating || 0);
-      }
-      if (sortMode === 'top-rated') {
-        const ra = a.rest.rating || 0;
-        const rb = b.rest.rating || 0;
-        if (rb !== ra) return rb - ra;
-        return (b.rest.ratingCount || 0) - (a.rest.ratingCount || 0);
+      if (sortMode !== 'best-price') {
+        return compareFoodVenues(a.rest, b.rest, sortMode === 'saved' ? 'recommended' : sortMode);
       }
       // Unknown prices stay behind comparable offers.
       const pa = a.compared?.cardComparison?.cheapestPrice || Infinity;
       const pb = b.compared?.cardComparison?.cheapestPrice || Infinity;
       if (pa !== pb) return pa - pb;
-      return (b.rest.rating || 0) - (a.rest.rating || 0);
+      return compareFoodVenues(a.rest, b.rest);
     });
     return showAllPlaces ? ranked : ranked.slice(0, 8);
   }, [restaurants, showAllPlaces, venueCompareMap, sortMode, savedVenueIds]);
 
   const lowestVerifiedOffer = useMemo(() => {
-    let best: { price: number; platform: string; restaurant: string; basisLabel: string } | null =
+    let best: { id: string; price: number; platform: string; restaurant: string; basisLabel: string } | null =
       null;
     for (const v of compareNearbyQuery.data?.venues || []) {
       const cc = v.cardComparison;
       if (cc?.cheapestPrice && cc.cheapestPlatform) {
         if (!best || cc.cheapestPrice < best.price) {
           best = {
+            id: v.id,
             price: cc.cheapestPrice,
             platform: cc.cheapestPlatform,
             restaurant: v.name,

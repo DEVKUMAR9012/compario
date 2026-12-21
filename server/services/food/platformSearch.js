@@ -1,3 +1,4 @@
+import { matchFoodOutlet, searchLocality } from './outletMatch.js';
 import axios from 'axios';
 import {
   normalizeSpace,
@@ -11,7 +12,7 @@ import { isSerperConfigured } from '../crossStoreMatcher.js';
 import { getCached, platformsCache, setCached } from './foodCache.js';
 
 export async function findRestaurantPlatforms(
-  { restaurant = '', area = '', dish = '', website = '' } = {},
+  { restaurant = '', area = '', address = '', dish = '', website = '' } = {},
   { axiosImpl = axios, timeoutMs = 10000 } = {}
 ) {
   const cleanRestaurant = normalizeSpace(restaurant);
@@ -29,16 +30,22 @@ export async function findRestaurantPlatforms(
 
   const cleanArea = normalizeSpace(area);
   const cleanDish = normalizeSpace(dish);
-  const cacheKey = `${cleanRestaurant.toLowerCase()}::${cleanArea.toLowerCase()}::${cleanDish.toLowerCase()}`;
+  const cleanAddress = normalizeSpace(address);
+  const locality = searchLocality(cleanAddress, cleanArea);
+  const safeWebsite = normalizeFoodPlatformUrl(website);
+  const cacheKey = JSON.stringify([cleanRestaurant.toLowerCase(), cleanArea.toLowerCase(),
+    cleanAddress.toLowerCase(), cleanDish.toLowerCase(), safeWebsite]);
   const cached = getCached(platformsCache, cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
 
-  const queryParts = [cleanRestaurant, cleanArea, cleanDish]
+  const quote = value => '"' + value.replaceAll('"', '') + '"';
+  const branch = locality.split(', ')[0];
+  const queryParts = [quote(cleanRestaurant), branch && quote(branch), cleanDish]
     .filter(Boolean)
     .join(' ');
-  const serperQuery = `${queryParts} site:zomato.com OR site:swiggy.com OR site:magicpin.in OR site:eatsure.com OR site:eazydiner.com`;
+  const serperQuery = `${queryParts} (site:zomato.com OR site:swiggy.com OR site:magicpin.in OR site:eatsure.com OR site:eazydiner.com)`;
 
   const response = await axiosImpl.post(
     'https://google.serper.dev/search',
@@ -49,59 +56,34 @@ export async function findRestaurantPlatforms(
         'Content-Type': 'application/json',
       },
       timeout: timeoutMs,
+      family: 4,
     }
   );
 
   const organic = Array.isArray(response?.data?.organic) ? response.data.organic : [];
   const byPlatform = new Map();
+  const matches = new Map();
 
   for (const item of organic) {
     const cleanUrl = normalizeFoodPlatformUrl(item.link || '');
-    const platform = detectFoodPlatform(cleanUrl || item.displayedLink || '', item.displayedLink || '');
+    if (!cleanUrl) continue;
+    const platform = detectFoodPlatform(cleanUrl);
+    if (platform.key === 'direct') continue;
+    const match = matchFoodOutlet({ restaurant: cleanRestaurant, address: cleanAddress, area: cleanArea },
+      platform.key, cleanUrl, item.title);
+    if (!match) continue;
+    const outlets = matches.get(platform.name) || new Map();
+    matches.set(platform.name, outlets);
     const snippetCost = parseCostForTwo(`${item.title || ''} ${item.snippet || ''}`);
     const snippetDishes = parseDishPriceMentions(item.snippet || '', cleanDish);
-    const snippetRating = typeof item.rating === 'number' ? item.rating : Number(item.rating) || null;
+    const snippetRating = Number(item.rating) > 0 && Number(item.rating) <= 5 ? Number(item.rating) : null;
     const snippetRatingCount =
       typeof item.ratingCount === 'number' ? item.ratingCount : Number(item.ratingCount) || null;
-
-    if (!cleanUrl) {
-      const existing = byPlatform.get(platform.name);
-      if (existing) {
-        if (existing.costForTwo === null && snippetCost !== null) {
-          existing.costForTwo = snippetCost;
-        }
-        if (existing.rating === null && snippetRating !== null) {
-          existing.rating = snippetRating;
-          existing.ratingCount = existing.ratingCount ?? snippetRatingCount;
-        }
-        if ((!existing.dishMentions || existing.dishMentions.length === 0) && snippetDishes.length > 0) {
-          existing.dishMentions = snippetDishes;
-        }
-        continue;
-      }
-      // Keep snippet/rating metadata if a Google wrapper held Swiggy/Zomato rating, with search fallback URL
-      const fallbacks = buildFoodPlatformSearchUrls(cleanRestaurant, cleanArea, cleanDish);
-      const fallbackUrl = fallbacks[platform.name];
-      if (!fallbackUrl) continue;
-      byPlatform.set(platform.name, {
-        platform: platform.name,
-        platformKey: platform.key,
-        url: fallbackUrl,
-        urlType: 'search_fallback',
-        title: normalizeSpace(item.title || cleanRestaurant),
-        snippet: normalizeSpace(item.snippet || ''),
-        rating: snippetRating,
-        ratingCount: snippetRatingCount,
-        costForTwo: snippetCost,
-        dishMentions: snippetDishes,
-      });
-      continue;
-    }
 
     const candidate = {
       platform: platform.name,
       platformKey: platform.key,
-      url: cleanUrl,
+      url: match.url,
       urlType: 'verified_listing',
       title: normalizeSpace(item.title || cleanRestaurant),
       snippet: normalizeSpace(item.snippet || ''),
@@ -111,37 +93,17 @@ export async function findRestaurantPlatforms(
       dishMentions: snippetDishes,
     };
 
-    const existing = byPlatform.get(platform.name);
-    if (!existing) {
-      byPlatform.set(platform.name, candidate);
-    } else {
-      // Upgrade search_fallback with verified direct link or richer rating/cost metadata
-      const score = (x) =>
-        (x.urlType === 'verified_listing' ? 10 : 0) +
-        (x.rating ? 4 : 0) +
-        (x.costForTwo ? 3 : 0) +
-        (x.dishMentions?.length ? 2 : 0);
-      if (score(candidate) > score(existing)) {
-        byPlatform.set(platform.name, {
-          ...candidate,
-          costForTwo: candidate.costForTwo ?? existing.costForTwo,
-          rating: candidate.rating ?? existing.rating,
-          ratingCount: candidate.ratingCount ?? existing.ratingCount,
-          dishMentions: candidate.dishMentions.length > 0 ? candidate.dishMentions : existing.dishMentions,
-        });
-      } else {
-        byPlatform.set(platform.name, {
-          ...existing,
-          costForTwo: existing.costForTwo ?? candidate.costForTwo,
-          rating: existing.rating ?? candidate.rating,
-          ratingCount: existing.ratingCount ?? candidate.ratingCount,
-          dishMentions: existing.dishMentions?.length > 0 ? existing.dishMentions : candidate.dishMentions,
-        });
-      }
-    }
+    // Prefer one complete result. Never fill a missing price or rating from a different URL.
+    const previous = outlets.get(match.id);
+    const quality = row => Number(Boolean(row.costForTwo)) + Number(Boolean(row.rating)) +
+      2 * Number(row.dishMentions.some(dish => dish.matchesQuery));
+    if (!previous || quality(candidate) > quality(previous)) outlets.set(match.id, candidate);
   }
 
-  const safeWebsite = normalizeFoodPlatformUrl(website);
+  for (const [platform, outlets] of matches) {
+    if (outlets.size === 1) byPlatform.set(platform, outlets.values().next().value);
+  }
+
   if (safeWebsite && !byPlatform.has('Restaurant Direct')) {
     const directPlat = detectFoodPlatform(safeWebsite);
     if (directPlat.key === 'direct') {
@@ -161,7 +123,7 @@ export async function findRestaurantPlatforms(
   }
 
   // Ensure all primary Indian food delivery platforms are accessible even if unindexed in top 10
-  const fallbackUrls = buildFoodPlatformSearchUrls(cleanRestaurant, cleanArea, cleanDish);
+  const fallbackUrls = buildFoodPlatformSearchUrls(cleanRestaurant, locality);
   for (const [platName, searchUrl] of Object.entries(fallbackUrls)) {
     if (!byPlatform.has(platName)) {
       byPlatform.set(platName, {
@@ -170,7 +132,7 @@ export async function findRestaurantPlatforms(
         url: searchUrl,
         urlType: 'search_fallback',
         title: `Search "${cleanRestaurant}" on ${platName}`,
-        snippet: `Open ${platName} to inspect live dish menu, coupons & delivery fee for your exact location.`,
+        snippet: `Exact outlet unconfirmed. Search for ${cleanRestaurant} on ${platName} and check the address.`,
         rating: null,
         ratingCount: null,
         costForTwo: null,
@@ -188,10 +150,10 @@ export async function findRestaurantPlatforms(
   });
 
   const verifiedOffers = platforms.filter((p) => p.urlType === 'verified_listing');
-  const costOffers = platforms
+  const costOffers = verifiedOffers
     .filter((p) => typeof p.costForTwo === 'number' && p.costForTwo > 0)
     .sort((a, b) => a.costForTwo - b.costForTwo);
-  const ratedOffers = platforms
+  const ratedOffers = verifiedOffers
     .filter((p) => typeof p.rating === 'number' && p.rating > 0)
     .sort((a, b) => b.rating - a.rating || (b.ratingCount || 0) - (a.ratingCount || 0));
 
@@ -234,6 +196,7 @@ export async function findRestaurantPlatforms(
 
   const out = {
     restaurant: cleanRestaurant,
+    address: cleanAddress,
     area: cleanArea,
     dish: cleanDish,
     platforms,

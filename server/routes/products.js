@@ -1,3 +1,4 @@
+import { createFeedRouter } from './feed.js';
 import { withSearchCache } from '../services/matcher/httpSearchCache.js';
 import { productLink } from '../../shared/productLink.js';
 import express from 'express';
@@ -208,6 +209,7 @@ export function createProductsRouter({
 } = {}) {
   const router = express.Router();
   const searchHttp = withSearchCache(liveSearcher);
+  router.use('/feed', createFeedRouter(store, withAffiliateUrls));
 
   async function handleTrackRequest(req, res, { defaultAutoCompare = false } = {}) {
     try {

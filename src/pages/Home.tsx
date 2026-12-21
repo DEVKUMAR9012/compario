@@ -17,6 +17,8 @@ import {
   ScanSearch,
   X,
 } from 'lucide-react';
+import { useFeedHistory, useProductFeed } from '../lib/productFeed';
+import { LastSearchOffers } from '../components/LastSearchOffers';
 import ShoppingArt from '../components/ShoppingArt';
 import ProductCard from '../components/ProductCard';
 import {
@@ -50,6 +52,8 @@ export default function Home() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user } = useAuth();
+  const { data: feed } = useProductFeed();
+  const history = useFeedHistory();
 
   const { data: stats } = useQuery({
     queryKey: ['product-stats'],
@@ -64,7 +68,7 @@ export default function Home() {
   });
 
   const { data: wishlist = [] } = useQuery({
-    queryKey: ['wishlist'],
+    queryKey: ['wishlist', user?.id],
     queryFn: fetchWishlist,
     enabled: Boolean(user),
   });
@@ -76,7 +80,11 @@ export default function Home() {
     (sum, cat) => sum + (categoryCounts[cat.id] || 0),
     0
   );
-  const recentProducts = prioritizeRecentProducts(recentData?.products || [], 12);
+  const picks = feed?.products || [];
+  const pickedIds = new Set(picks.map(item => item.id));
+  const recentProducts = prioritizeRecentProducts(
+    (recentData?.products || []).filter(item => !pickedIds.has(item.id)), 12
+  );
   const isUrlDetected = looksLikeShoppingUrl(searchTerm);
 
   const submitUrlTrack = async (rawUrl: string) => {
@@ -225,6 +233,46 @@ export default function Home() {
           ))}
         </div>
 
+        {feed && (picks.length > 0 || feed.hasActivity) && (
+          <section className="mt-8" aria-labelledby="for-you-heading">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 id="for-you-heading" className="text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">
+                  {feed.personalized ? 'For you' : 'Explore Across Categories'}
+                </h2>
+                <p className="text-xs text-slate-600">
+                  {feed.personalized
+                    ? 'Picked from your recent activity'
+                    : 'Discover in-stock products from Indian stores'}
+                  {!user && feed.hasActivity && ' · Activity saved on this browser'}
+                </p>
+              </div>
+              {feed.hasActivity && <button type="button" disabled={history.isPending}
+                onClick={() => history.mutate(null)}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold text-slate-600 hover:bg-emerald-50 hover:text-emerald-700">
+                <RotateCcw size={14} /> {history.isPending ? 'Updating…' : 'Reset Feed'}
+              </button>}
+            </div>
+            {history.isError && <p role="alert" className="mt-2 text-sm text-rose-700">Couldn’t update your feed. Please try again.</p>}
+            {feed.topics.length > 0 && <div className="mt-4 flex flex-wrap gap-2">
+              {feed.topics.slice(0, 4).map(topic => (
+                <Link key={topic} to={'/search?q=' + encodeURIComponent(topic)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-emerald-100 bg-emerald-50 px-3 py-1.5 text-sm font-medium text-emerald-800 hover:border-emerald-400">
+                  <Search size={14} className="shrink-0" /><span className="truncate">{topic}</span>
+                </Link>
+              ))}
+            </div>}
+            {!feed.personalized && feed.topics[0] && <LastSearchOffers topic={feed.topics[0]} />}
+            {picks.length > 0 && (
+              <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                {picks.map(product => (
+                  <ProductCard key={`${user?.id || 'guest'}:${product.id}`} product={product} isWishlisted={wishlistIds.has(product.id)} />
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
         <section id="categories" className="pt-8">
           <div className="mb-5 flex items-center justify-between gap-2">
             <h2 className="text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">Shop by category</h2>
@@ -252,7 +300,10 @@ export default function Home() {
               );
               return electronics ? (
                 <button type="button" key={category.id} aria-expanded={showElectronics} className={className + ' aria-expanded:border-emerald-600 aria-expanded:bg-emerald-50'}
-                  onClick={() => setShowElectronics(open => !open)}>
+                  onClick={() => {
+                    if (!showElectronics) history.mutate({ type: 'category', topic: category.id });
+                    setShowElectronics(open => !open);
+                  }}>
                   {content}
                 </button>
               ) : (
@@ -334,7 +385,8 @@ export default function Home() {
           </div>
         </section>
 
-        <section className="mt-10">
+        {(!picks.length || recentProducts.length > 0 || recentFailed) && (
+          <section className="mt-10">
             <div className="mb-5 flex items-center justify-between">
               <div>
                 <h2 className="text-xl font-bold text-slate-950">Recently Tracked Products</h2>
@@ -358,7 +410,7 @@ export default function Home() {
               <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
                 {recentProducts.map((product) => (
                   <ProductCard
-                    key={product.id}
+                    key={`${user?.id || 'guest'}:${product.id}`}
                     product={product}
                     isWishlisted={wishlistIds.has(product.id)}
                   />
@@ -381,6 +433,7 @@ export default function Home() {
               </div>
             )}
           </section>
+        )}
       </div>
     </div>
   );

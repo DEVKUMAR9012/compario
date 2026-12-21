@@ -70,7 +70,7 @@ function localCompareFallback(carts: FoodCartInput[]): FoodCartCompareResponse {
       );
       const finalTotal =
         raw.preferParsedTotal && raw.finalTotal && raw.finalTotal > 0
-          ? Math.round(raw.finalTotal)
+          ? raw.finalTotal
           : computed;
 
       return {
@@ -107,7 +107,7 @@ function localCompareFallback(carts: FoodCartInput[]): FoodCartCompareResponse {
   const sorted = [...normalized].sort((a, b) => a.finalTotal - b.finalTotal);
   const cheapest = sorted[0];
   const mostExpensive = sorted[sorted.length - 1];
-  const savings = Math.max(0, Math.round(mostExpensive.finalTotal - cheapest.finalTotal));
+  const savings = Math.max(0, Math.round((mostExpensive.finalTotal - cheapest.finalTotal) * 100) / 100);
   const savingsPercent =
     mostExpensive.finalTotal > 0 ? Math.round((savings / mostExpensive.finalTotal) * 100) : 0;
 
@@ -138,7 +138,7 @@ export function useFoodComparison() {
     platformsQuery, handleUseGps, handleSearchSubmit, sortedCards, lowestVerifiedOffer,
   } = useNearbyFoodSearch();
   const {
-    extensionCarts, useExtensionCarts, setUseExtensionCarts,
+    extensionReady, extensionCarts, useExtensionCarts, setUseExtensionCarts,
   } = useFoodExtensionSync();
   const [copiedSummary, setCopiedSummary] = useState(false);
   const breakdownRef = useRef<HTMLDivElement>(null);
@@ -226,7 +226,6 @@ export function useFoodComparison() {
     if (!activeRestaurant) return null;
     return (
       venueCompareMap.get(activeRestaurant.id)?.cardComparison ||
-      venueCompareMap.get(activeRestaurant.name)?.cardComparison ||
       null
     );
   }, [activeRestaurant, venueCompareMap]);
@@ -283,7 +282,7 @@ export function useFoodComparison() {
   const handleOpenBreakdown = (rest: NearbyRestaurant) => {
     setSelectedRestaurant(rest);
     // If user hasn't entered dishes yet and this restaurant has indexed dish snippets, prefill top dish
-    const compared = venueCompareMap.get(rest.id) || venueCompareMap.get(rest.name);
+    const compared = venueCompareMap.get(rest.id);
     if ((compared?.cardComparison?.savingsAmount || 0) > 0) {
       burstEmojis(window.innerWidth / 2, window.innerHeight * 0.4, ['💸', '✨', '🪙', '💚', '✨']);
     }
@@ -387,7 +386,7 @@ export function useFoodComparison() {
     setCoords, geoLoading, geoError,
     submittedSearch, setSubmittedSearch, setSelectedRestaurant, toggleSaveVenue,
     nearbyQuery, restaurants, activeRestaurant, compareNearbyQuery, platformsQuery,
-    handleUseGps, handleSearchSubmit, sortedCards, lowestVerifiedOffer, extensionCarts,
+    handleUseGps, handleSearchSubmit, sortedCards, lowestVerifiedOffer, extensionReady, extensionCarts,
     useExtensionCarts, setUseExtensionCarts, copiedSummary, breakdownRef,
     dishRows, fees, comparisonResult,
     customerSummaryText, whatsappShareUrl, copyCustomerSummary, handleOpenBreakdown,

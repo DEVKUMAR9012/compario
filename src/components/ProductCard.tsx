@@ -31,6 +31,7 @@ export default function ProductCard({ product, isWishlisted = false }: ProductCa
     },
     onSuccess: (data) => {
       setOptimisticWishlist(data.wishlisted);
+      if (data.wishlisted) queryClient.invalidateQueries({ queryKey: ['products', 'feed', user?.id] });
       queryClient.invalidateQueries({ queryKey: ['wishlist'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     },

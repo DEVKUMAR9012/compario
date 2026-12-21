@@ -1,3 +1,4 @@
+import { EVENT_LIMIT, REPEAT_MS, feedEvent, recentEvents } from '../shared/feedActivity.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -183,6 +184,44 @@ export async function updateUser(id, updates) {
       updatedAt: new Date().toISOString(),
     };
     return data.users[idx];
+  });
+}
+
+export async function rememberSearchTopic(id, topic) {
+  return rememberFeedEvent(id, { type: 'search', topic });
+}
+
+// A single update keeps simultaneous tabs from overwriting each other. The
+// first write migrates the old newest-first list without resetting interests.
+export async function rememberFeedEvent(id, input) {
+  const event = feedEvent(input);
+  if (!id || !event) return;
+  if (assertStoreAvailable() === 'mongo') {
+    const field = event.topic ? 'topic' : 'productId';
+    const prior = { $cond: [
+      { $gt: [{ $size: { $ifNull: ['$feedEvents', []] } }, 0] }, '$feedEvents',
+      { $map: { input: { $ifNull: ['$searchTopics', []] }, as: 't',
+        in: { type: 'search', topic: '$$t', at: event.at } } },
+    ] };
+    const keep = { $filter: { input: prior, as: 'old', cond: { $or: [
+      { $ne: ['$$old.type', event.type] },
+      { $ne: ['$$old.' + field, event[field]] },
+      { $lte: ['$$old.at', event.at - REPEAT_MS] },
+    ] } } };
+    await User.updateOne({ _id: id }, [
+      { $set: {
+        feedEvents: { $slice: [{ $concatArrays: [{ $literal: [event] }, keep] }, EVENT_LIMIT] },
+        searchTopics: [],
+      } },
+    ], { updatePipeline: true });
+    return;
+  }
+  await withLocalStoreLock(data => {
+    const user = data.users.find(u => u.id === String(id));
+    if (!user) return;
+    const previous = user.feedEvents?.length ? user.feedEvents : user.searchTopics || [];
+    user.feedEvents = recentEvents([event, ...previous], event.at);
+    user.searchTopics = [];
   });
 }
 

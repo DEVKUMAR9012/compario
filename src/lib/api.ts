@@ -385,6 +385,7 @@ export async function compareNearbyPlatformsApi(params: {
 
 export async function fetchRestaurantPlatforms(params: {
   restaurant: string;
+  address?: string;
   area?: string;
   dish?: string;
   website?: string;
@@ -392,6 +393,7 @@ export async function fetchRestaurantPlatforms(params: {
   const res = await api.get('/food/platforms', {
     params: {
       restaurant: params.restaurant,
+      ...(params.address ? { address: params.address } : {}),
       ...(params.area ? { area: params.area } : {}),
       ...(params.dish ? { dish: params.dish } : {}),
       ...(params.website ? { website: params.website } : {}),

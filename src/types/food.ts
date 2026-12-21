@@ -4,6 +4,7 @@ export interface NearbyRestaurant {
   address: string;
   category: string;
   venueKind?: 'Hotel' | 'Restaurant';
+  photoUrl?: string | null;
   rating: number | null;
   ratingCount: number | null;
   priceLevel: string;
@@ -21,6 +22,7 @@ export interface NearbyRestaurantsResponse {
   query: string;
   area: string;
   resolvedArea?: string;
+  distanceOrigin?: 'gps' | 'map' | null;
   venueType?: FoodVenueType;
   restaurants: NearbyRestaurant[];
   cached: boolean;
@@ -81,6 +83,8 @@ export interface FoodCartItemInput {
 }
 
 export interface FoodCartInput {
+  capturedAt?: string;
+  outletArea?: string;
   platform: string;
   restaurantName?: string;
   couponCode?: string;

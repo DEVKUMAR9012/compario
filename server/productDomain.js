@@ -513,3 +513,20 @@ export function normalizeAlertChannels(input) {
     telegram: input.telegram !== false,
   };
 }
+
+export const ELECTRONICS_CATEGORY_SLUGS = new Set([
+  'smartphones',
+  'laptops',
+  'headphones',
+  'smartwatches',
+  'monitors',
+  'gaming',
+  'cameras',
+  'accessories',
+  'tablets',
+  'smart-tvs',
+  'speakers-audio',
+  'appliances',
+  'pc-components',
+  'networking-printers',
+]);

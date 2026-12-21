@@ -30,6 +30,8 @@ export async function requireAuth(req, res, next) {
     res.locals.account = {
       id: String(user._id || user.id), isVerified: user.isVerified,
       verifiedPhone: user.verifiedPhone, phoneReview: user.phoneReview,
+      searchTopics: user.searchTopics || [],
+      feedEvents: user.feedEvents || [],
     };
     req.user = {
       id: String(user._id || user.id),

@@ -1,5 +1,5 @@
 import { type FoodCartInput } from '../../types/food';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 
 declare global {
   interface Window {
@@ -8,9 +8,14 @@ declare global {
 }
 
 export function useFoodExtensionSync() {
-  const [extensionCarts, setExtensionCarts] = useState<FoodCartInput[]>(() =>
+  const [raw, setExtensionCarts] = useState<FoodCartInput[]>(() =>
     typeof window !== 'undefined' && Array.isArray(window.__COMPARIO_EXTENSION_CARTS__) ? window.__COMPARIO_EXTENSION_CARTS__ : []
   );
+  const [extensionReady, setReady] = useState(false);
+  const [now, setNow] = useState(Date.now);
+  const extensionCarts = useMemo(() => raw.filter(cart =>
+    !cart.capturedAt || Date.parse(cart.capturedAt) > now - 30 * 60_000
+  ), [raw, now]);
   const [useExtensionCarts, setUseExtensionCarts] = useState(extensionCarts.length > 0);
 
   useEffect(() => {
@@ -38,10 +43,12 @@ export function useFoodExtensionSync() {
       const data = event.data as { source?: string; type?: string; carts?: FoodCartInput[] } | null;
       if (data?.source !== 'compario-extension' || data.type !== 'carts' || !Array.isArray(data.carts)) return;
       window.__COMPARIO_EXTENSION_CARTS__ = data.carts;
+      setReady(true);
       setExtensionCarts(data.carts);
       if (data.carts.length > 0) setUseExtensionCarts(true);
     };
 
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
     syncFromWindow();
     window.addEventListener('compario-extension-carts', handler);
     window.addEventListener('message', onMessage);
@@ -52,12 +59,13 @@ export function useFoodExtensionSync() {
         : '*';
     window.postMessage({ source: 'compario-page', type: 'request-carts' }, targetOrigin);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('compario-extension-carts', handler);
       window.removeEventListener('message', onMessage);
     };
   }, []);
 
   return {
-    extensionCarts, useExtensionCarts: useExtensionCarts && extensionCarts.length > 0, setUseExtensionCarts,
+    extensionReady, extensionCarts, useExtensionCarts: useExtensionCarts && extensionCarts.length > 0, setUseExtensionCarts,
   };
 }

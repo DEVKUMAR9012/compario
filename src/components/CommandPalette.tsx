@@ -9,6 +9,7 @@ import {
   Sparkles,
   TrendingDown,
 } from 'lucide-react';
+import { useFeedHistory } from '../lib/productFeed';
 import LogoBadge from './LogoBadge';
 import ProductImage from './ProductImage';
 import { getStoreLogo } from '../lib/logos';
@@ -42,6 +43,7 @@ interface PaletteRow {
 
 export default function CommandPalette() {
   const navigate = useNavigate();
+  const { mutate: recordTopic } = useFeedHistory();
   const inputRef = useRef<HTMLInputElement>(null);
   const focusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rowRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -238,6 +240,7 @@ export default function CommandPalette() {
     if (pendingKey) return;
     setActionError('');
     if (row.kind === 'tracked' && row.tracked) {
+      if (query.trim()) recordTopic(query.trim());
       closePalette();
       navigate(`/product/${row.tracked.slug || row.tracked.id}`);
       return;
@@ -260,6 +263,7 @@ export default function CommandPalette() {
           },
           autoCompare: row.live.storeCount <= 1,
         });
+        if (query.trim()) recordTopic(query.trim());
         closePalette();
         navigate(`/product/${res.product.slug || res.product.id}`);
       } catch (err) {

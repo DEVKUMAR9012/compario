@@ -1,5 +1,7 @@
-import { createContext, useContext, useState, useEffect, type ReactNode, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, type ReactNode, useCallback } from 'react';
+import { allowGoogleAutoSignIn, disableGoogleAutoSignIn, startGoogleOneTap } from '../lib/googleAuth';
 import { api as API } from '../lib/api';
+import { clearGuestFeed } from '../lib/guestFeed';
 
 export interface AuthUser {
   id: string;
@@ -31,6 +33,7 @@ interface AuthContextType {
   verifyOTP: (email: string, otp: string, name?: string) => Promise<void>;
   logout: () => Promise<void>;
   isAuthModalOpen: boolean;
+  cancelAutoSignIn: () => void;
   openAuthModal: () => void;
   closeAuthModal: () => void;
 }
@@ -42,7 +45,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
+  const oneTap = useRef<AbortController | null>(null);
+  const cancelAutoSignIn = useCallback(() => oneTap.current?.abort(), []);
+
   const applySession = useCallback((userData: AuthUser, token?: string) => {
+    cancelAutoSignIn();
+    clearGuestFeed();
     if (token) {
       localStorage.setItem('compario_token', token);
       API.defaults.headers.common['Authorization'] = `Bearer ${token}`;
@@ -50,23 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(userData);
     setIsAuthModalOpen(false);
     return userData;
-  }, []);
-
-  // Try to restore session on mount
-  useEffect(() => {
-    const token = localStorage.getItem('compario_token');
-    if (token) {
-      API.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-    }
-    API.get('/auth/me')
-      .then((res) => setUser(res.data.user))
-      .catch(() => {
-        localStorage.removeItem('compario_token');
-        delete API.defaults.headers.common['Authorization'];
-        setUser(null);
-      })
-      .finally(() => setLoading(false));
-  }, []);
+  }, [cancelAutoSignIn]);
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await API.post('/auth/login', { email, password });
@@ -90,8 +82,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession]);
 
   const loginWithGoogleToken = useCallback(
-    async (payload: { accessToken?: string; credential?: string }) => {
-      const res = await API.post('/auth/google', payload);
+    async (payload: { accessToken?: string; credential?: string }, signal?: AbortSignal) => {
+      const res = await API.post('/auth/google', payload, { signal });
+      signal?.throwIfAborted();
+      if (!signal) allowGoogleAutoSignIn();
       return applySession(res.data.user, res.data.token);
     },
     [applySession]
@@ -112,6 +106,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw err;
     }
   }, []);
+
+  useEffect(() => {
+    const restore = new AbortController();
+    const attempt = new AbortController();
+    oneTap.current = attempt;
+    const token = localStorage.getItem('compario_token');
+    if (token) API.defaults.headers.common.Authorization = `Bearer ${token}`;
+
+    API.get('/auth/me', { signal: restore.signal })
+      .then(res => {
+        if (!restore.signal.aborted) {
+          clearGuestFeed();
+          setUser(res.data.user);
+        }
+      })
+      .catch(err => {
+        // A network outage or sleeping API isn't evidence that the session expired.
+        if (restore.signal.aborted || err.response?.status !== 401) return;
+        localStorage.removeItem('compario_token');
+        delete API.defaults.headers.common.Authorization;
+        void startGoogleOneTap(
+          getAuthConfig,
+          credential => loginWithGoogleToken({ credential }, attempt.signal),
+          attempt.signal,
+        ).catch(() => { /* Google may be blocked by browser privacy settings. */ });
+      })
+      .finally(() => {
+        if (!restore.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      restore.abort();
+      attempt.abort();
+    };
+  }, [getAuthConfig, loginWithGoogleToken]);
 
   const requestPasswordReset = useCallback(async (email: string) => {
     const res = await API.post('/auth/forgot-password', { email });
@@ -140,13 +169,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    cancelAutoSignIn();
+    disableGoogleAutoSignIn();
     await API.post('/auth/logout').catch(() => { });
+    clearGuestFeed();
     localStorage.removeItem('compario_token');
     delete API.defaults.headers.common['Authorization'];
     setUser(null);
-  }, []);
+  }, [cancelAutoSignIn]);
 
-  const openAuthModal = useCallback(() => setIsAuthModalOpen(true), []);
+  const openAuthModal = useCallback(() => {
+    cancelAutoSignIn();
+    setIsAuthModalOpen(true);
+  }, [cancelAutoSignIn]);
   const closeAuthModal = useCallback(() => setIsAuthModalOpen(false), []);
 
   return (
@@ -165,6 +200,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         verifyOTP,
         logout,
         isAuthModalOpen,
+        cancelAutoSignIn,
         openAuthModal,
         closeAuthModal,
       }}

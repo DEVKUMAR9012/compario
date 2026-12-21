@@ -76,7 +76,14 @@ export async function reverseGeocodeCoords(
   return '';
 }
 
+export function coordinates(lat, lng) {
+  const numeric = v => (typeof v === 'number' || (typeof v === 'string' && v.trim())) && Number.isFinite(Number(v));
+  if (!numeric(lat) || !numeric(lng) || Math.abs(Number(lat)) > 90 || Math.abs(Number(lng)) > 180) return null;
+  return { lat: Number(lat), lng: Number(lng) };
+}
+
 export function haversineKm(lat1, lng1, lat2, lng2) {
+  if (!coordinates(lat1, lng1) || !coordinates(lat2, lng2)) return null;
   const values = [lat1, lng1, lat2, lng2].map(Number);
   if (values.some((n) => !Number.isFinite(n))) return null;
   const [aLat, aLng, bLat, bLng] = values;
@@ -88,6 +95,6 @@ export function haversineKm(lat1, lng1, lat2, lng2) {
   const h =
     sinLat * sinLat +
     Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * sinLng * sinLng;
-  const km = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  const km = 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
   return Math.round(km * 10) / 10;
 }

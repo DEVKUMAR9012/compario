@@ -43,6 +43,7 @@ export default function Login() {
     login,
     requestRegistration,
     register,
+    cancelAutoSignIn,
     loginWithGoogleToken,
     getAuthConfig,
     requestPasswordReset,
@@ -122,6 +123,7 @@ export default function Login() {
 
   const switchMode = (nextMode: Mode) => {
     if (busy) return;
+    cancelAutoSignIn();
     setMode(nextMode);
     setAccountExists(false);
     setShowPw(false);
@@ -237,6 +239,7 @@ export default function Login() {
   };
 
   const handleGoogleSignIn = async () => {
+    cancelAutoSignIn();
     if (busy) return;
     setError('');
     setNotice('');
@@ -347,7 +350,7 @@ export default function Login() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit}>
+          <form onInput={cancelAutoSignIn} onSubmitCapture={cancelAutoSignIn} onSubmit={handleSubmit}>
             <fieldset disabled={busy} className="min-w-0 space-y-[22px]">
             {mode === 'signup' && (
               <Field

@@ -1,6 +1,7 @@
 import express from 'express';
 import { requireAuth } from '../middleware/auth.js';
 import * as defaultProductStore from '../productStore.js';
+import { rememberFeedEvent } from '../store.js';
 import { hydrateWishlistRecord, loadProductMap } from '../services/userHydrator.js';
 
 export function createWishlistRouter({
@@ -40,6 +41,10 @@ export function createWishlistRouter({
       }
 
       const result = await store.toggleWishlist(req.user.id, product.id);
+      if (result.wishlisted && res.locals.account) {
+        await rememberFeedEvent(req.user.id, { type: 'wishlist', productId: product.id })
+          .catch(() => console.warn('[feed] Could not record wishlist activity'));
+      }
       return res.json({
         wishlisted: result.wishlisted,
         productId: product.id,

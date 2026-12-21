@@ -70,6 +70,10 @@ export function createAlertsRouter({
         ...(rawChannels && typeof rawChannels === 'object' ? { channels: rawChannels } : {}),
       });
 
+      if (res.locals.account && authStore.rememberFeedEvent) {
+        await authStore.rememberFeedEvent(req.user.id, { type: 'alert', productId: product.id })
+          .catch(() => console.warn('[feed] Could not record alert activity'));
+      }
       const alreadyBelowTarget =
         product.currentBestPrice > 0 && product.currentBestPrice <= targetPrice;
 

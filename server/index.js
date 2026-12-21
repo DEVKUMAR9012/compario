@@ -16,6 +16,7 @@ import phoneRoutes from './routes/phoneVerification.js';
 import cronRoutes from './routes/cron.js';
 import dashboardRoutes from './routes/dashboard.js';
 import foodRoutes from './routes/food.js';
+import { createSwiggyRouter } from './routes/swiggy.js';
 import productRoutes from './routes/products.js';
 import wishlistRoutes from './routes/wishlist.js';
 import { isSerperConfigured } from './services/crossStoreMatcher.js';
@@ -67,12 +68,15 @@ export function createApp() {
   app.use(cookieParser());
 
   // Routes
+  const swiggy = createSwiggyRouter();
+  app.post('/api/auth/logout', swiggy.forgetLogin);
   app.use('/api/auth', authRoutes);
   app.use('/api/phone-verification', phoneRoutes);
   app.use('/api/products', productRoutes);
   app.use('/api/alerts', alertRoutes);
   app.use('/api/wishlist', wishlistRoutes);
   app.use('/api/dashboard', dashboardRoutes);
+  app.use('/api/food/swiggy', swiggy);
   app.use('/api/food', foodRoutes);
   app.use('/api/cron', cronRoutes);
 

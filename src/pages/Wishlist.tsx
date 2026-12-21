@@ -10,7 +10,7 @@ export default function Wishlist() {
   const queryClient = useQueryClient();
 
   const { data: items = [], isLoading } = useQuery({
-    queryKey: ['wishlist'],
+    queryKey: ['wishlist', user?.id],
     queryFn: fetchWishlist,
     enabled: Boolean(user),
   });

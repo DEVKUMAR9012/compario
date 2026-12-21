@@ -1,5 +1,6 @@
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQueryClient, useQuery, useMutation } from '@tanstack/react-query';
+import { useFeedHistory } from '../../lib/productFeed';
 import { useAuth } from '../../contexts/AuthContext';
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { type LiveSearchResult } from '../../types/trackedProduct';
@@ -21,10 +22,22 @@ export function useSearchResults() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, loading: restoring } = useAuth();
 
   const queryParam = searchParams.get('q') || '';
   const categoryParam = searchParams.get('category') || 'all';
+
+  const { mutate: recordTopic } = useFeedHistory();
+  const recorded = useRef({ query: '', category: 'all' });
+  useEffect(() => {
+    if (restoring) return;
+    const query = queryParam.trim();
+    if (categoryParam !== 'all' && recorded.current.category !== categoryParam) {
+      recordTopic({ type: 'category', topic: categoryParam });
+    }
+    if (query && recorded.current.query !== query) recordTopic(query);
+    recorded.current = { query, category: categoryParam };
+  }, [restoring, queryParam, categoryParam, recordTopic]);
 
   const [liveTrackError, setLiveTrackError] = useState('');
   const [trackingLiveId, setTrackingLiveId] = useState<string | null>(null);
@@ -95,7 +108,7 @@ export function useSearchResults() {
   }, [categoryParam, stats]);
 
   const { data: wishlist = [] } = useQuery({
-    queryKey: ['wishlist'],
+    queryKey: ['wishlist', user?.id],
     queryFn: fetchWishlist,
     enabled: Boolean(user),
   });
